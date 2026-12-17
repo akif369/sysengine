@@ -1,0 +1,58 @@
+name: sysengine-private
+x-db-client: &client
+  PGHOST: db
+  PGDATABASE: crm
+  PGUSER: crm
+  PGPASSWORD: ${CRM_DB_PASSWORD:?Set CRM_DB_PASSWORD}
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: crm
+      POSTGRES_PASSWORD: ${CRM_DB_PASSWORD:?Set CRM_DB_PASSWORD}
+      POSTGRES_DB: crm
+    volumes: ["private-data:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U crm"]
+      interval: 3s
+      retries: 20
+  migrate:
+    build: {context: .,target: server}
+    depends_on:
+      db: {condition: service_healthy}
+    environment:
+      <<: *client
+      CRM_ADMIN_NAME: ${CRM_ADMIN_NAME:-Administrator}
+      CRM_ADMIN_PASSWORD: ${CRM_ADMIN_PASSWORD:-}
+      CRM_RUNTIME_PASSWORD: ${CRM_RUNTIME_PASSWORD:?Set CRM_RUNTIME_PASSWORD}
+    command: sh -c "node migrate.mjs && node bootstrap.mjs"
+  api:
+    build: {context: .,target: server}
+    restart: unless-stopped
+    environment:
+      PGHOST: db
+      PGDATABASE: crm
+      PGUSER: crm_api
+      PGPASSWORD: ${CRM_RUNTIME_PASSWORD:?Set CRM_RUNTIME_PASSWORD}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD","node","-e","fetch('http://localhost:4000/health').then(r=>process.exit(r.ok?0:1))"]
+      interval: 10s
+      start_period: 15s
+      start_interval: 2s
+  web:
+    build: {context: .,target: web}
+    restart: unless-stopped
+    depends_on:
+      api: {condition: service_healthy}
+    ports: ["127.0.0.1:${PRIVATE_PORT:-3100}:3000"]
+    healthcheck:
+      test: ["CMD","node","-e","fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1))"]
+      interval: 15s
+      start_period: 15s
+      start_interval: 2s
+volumes:
+  private-data:

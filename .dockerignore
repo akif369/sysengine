@@ -1,0 +1,8 @@
+*
+!app/
+!sql/
+!*.mjs
+!package.json
+!package-lock.json
+!tsconfig.json
+!Dockerfile

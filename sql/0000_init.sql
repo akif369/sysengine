@@ -1,0 +1,10 @@
+create table doctors(id serial primary key,name text unique,department text);
+create table patients(id serial primary key,name text not null,phone text not null,dob date not null,created date default current_date);
+create table appointments(id serial primary key,patient int references patients,doctor int references doctors,day date,slot time,status text default 'Scheduled');
+create unique index reserved on appointments(doctor,day,slot) where status!='Cancelled';
+create table tasks(id serial primary key,patient int references patients,owner text,day date,title text,done boolean default false);
+create table audit(token uuid primary key,actor text,action text,record int,created timestamptz default now());
+create table staff(name text primary key,role text,hash text);
+create table sessions(token uuid primary key,actor text references staff,expiry timestamptz);
+create table reviews(token uuid primary key,session uuid references sessions,action text,payload jsonb,expiry timestamptz);
+alter database crm set timezone to 'Asia/Kolkata';

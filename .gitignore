@@ -1,0 +1,13 @@
+node_modules
+.next
+.env*
+*.log
+*.png
+tsconfig.tsbuildinfo
+next-env.d.ts
+cache/
+backups/
+*.dump
+*.pem
+*.key
+!.env.example
