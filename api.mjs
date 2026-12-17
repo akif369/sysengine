@@ -8,7 +8,7 @@ import {
   changePassword,
 } from "./auth.mjs";
 import { prepare, confirm, workspace } from "./operations.mjs";
-import { extract } from "./extract.mjs";
+import { extract, model } from "./extract.mjs";
 const app = Fastify({ bodyLimit: 16384 });
 const [install] = await q`select mode from installation`;
 if (install?.mode !== mode) throw Error("Deployment mode mismatch");
@@ -57,9 +57,8 @@ app.post("/:method", async (r, s) => {
   if (m === "password") return changePassword(user, b, s);
   if (m === "staff") return manageStaff(user, b);
   if (m === "data") return workspace(user);
-  if (user.role === "Doctor") reject("Doctor access is read only", 403);
-  if (m === "parse" && process.env.OPENAI_API_KEY) return extract(b);
-  if (m === "review") return prepare(token, b);
+  if (m === "parse" && model && user.role !== "Doctor") return extract(b);
+  if (m === "review") return prepare(user, token, b);
   if (m === "discard") {
     await q`delete from reviews where token=${b.key} and session=${token}`;
     return { ok: true };

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { model, models } from "./extract.mjs";
 import { q, reject, logEvent, demo, nameSchema } from "./common.mjs";
 import { transitions, statuses } from "./app/workflow.mjs";
 const id = z.coerce.number().int().positive().max(2147483647);
@@ -26,7 +27,81 @@ const schemas = {
     title: z.string().trim().min(1).max(200),
   }),
   Complete: z.object({ id }),
+  ViewPatient: z.object({ id, version: id }),
+  ViewAudit: z.object({}),
+  DeletePatient: z.object({ id, version: id }),
+  DeleteTask: z.object({ id, done: z.boolean() }),
+  Access: z.object({ id, version: id, active: z.boolean() }),
 };
+
+// Derive the challenge from the operation, never the client or the model.
+function approval(action, data) {
+  const check = (title, detail, word = "CONFIRM") => ({ title, detail, word });
+  switch (action) {
+    case "ViewPatient":
+      return check(
+        "Open confidential record",
+        "Contact details and history will be visible in the workspace. This access is logged.",
+      );
+    case "ViewAudit":
+      return check(
+        "Open recent activity",
+        "Staff activity and record numbers will be visible in Settings. This access is logged.",
+      );
+    case "DeletePatient":
+      return check(
+        "Delete patient",
+        "Removes this patient from the workspace. A retained copy stays in the database.",
+        "DELETE",
+      );
+    case "DeleteTask":
+      return check(
+        "Delete follow-up",
+        "Removes this task from follow-ups and patient history. A retained copy stays in the database.",
+        "DELETE",
+      );
+    case "Access":
+      return data.active
+        ? check(
+            "Enable account",
+            "This staff member will regain access to the workspace.",
+          )
+        : check(
+            "Disable account",
+            "This signs the staff member out of all sessions. Existing bookings are kept.",
+          );
+    case "Patient":
+      return check(
+        data.id ? "Update patient" : "Register patient",
+        "Check the name, phone number and date of birth before saving.",
+      );
+    case "Appointment":
+      if (data.status === "Cancelled")
+        return check(
+          "Cancel appointment",
+          "This releases the slot and keeps the cancellation in patient history.",
+        );
+      if (data.status === "No show")
+        return check(
+          "Mark as no show",
+          "This releases the slot and closes the visit.",
+        );
+      if (data.id && data.status === "Scheduled")
+        return check(
+          "Reschedule appointment",
+          "The existing slot will be released.",
+        );
+  }
+}
+function authorize(user, action) {
+  if (user.role === "Doctor" && action !== "ViewPatient")
+    reject("Doctor access is read only", 403);
+  if (
+    ["Access", "DeletePatient", "ViewAudit"].includes(action) &&
+    user.role !== "Admin"
+  )
+    reject("Administrator access required", 403);
+}
 const stale = () =>
   reject(
     "This record changed. Close the form and reopen the latest version.",
@@ -46,19 +121,21 @@ export async function workspace(user) {
       demo,
       today,
       time,
-      ai: !!process.env.OPENAI_API_KEY && !restricted,
+      ai: !!model && !restricted,
+      model: restricted ? null : model,
+      models: restricted || !model ? [] : models,
       patients:
-        await db`select id,name,phone,dob::text,created::text,version from patients p where not ${restricted} or exists(select 1 from appointments a where a.patient=p.id and a.doctor=${doc} and a.status!='Cancelled') order by id desc`,
+        await db`select id,name,phone,dob::text,created::text,version from patients p where deleted_at is null and (not ${restricted} or exists(select 1 from appointments a where a.patient=p.id and a.doctor=${doc} and a.status!='Cancelled')) order by id desc`,
       doctors:
         await db`select d.*,coalesce(s.active,true) as active from doctors d left join staff s on s.doctor_id=d.id order by d.id`,
       appointments:
         await db`select id,patient,doctor,day::text,left(slot::text,5) slot,status,version,checked_in from appointments where not ${restricted} or (doctor=${doc} and status!='Cancelled') order by appointments.day,appointments.slot`,
       tasks: restricted
         ? []
-        : await db`select id,patient,owner,title,day::text,done from tasks order by done,tasks.day`,
+        : await db`select id,patient,owner,title,day::text,done from tasks where deleted_at is null order by done,tasks.day`,
       staff: restricted
         ? []
-        : await db`select id,name,role,active from staff order by name`,
+        : await db`select id,name,role,active,access_version as version from staff order by name`,
       audit:
         user.role === "Admin"
           ? await db`select actor,action,record,created,source from audit order by created desc limit 200`
@@ -103,13 +180,47 @@ async function checkAppointment(db, d, now) {
   }
   return current;
 }
-async function validate(db, action, data, ack) {
+async function validate(db, user, action, data, ack) {
   const now = await clock(db);
+  if (action === "ViewAudit")
+    return { subject: "Recent activity · Up to 200 events" };
+  if (action === "Access") {
+    if (user.id === data.id) reject("You cannot change your own access");
+    const [account] =
+      await db`select name,role from staff where id=${data.id} and active!=${data.active} and access_version=${data.version} for update`;
+    if (!account) stale();
+    return { subject: account.name + " · " + account.role + " #" + data.id };
+  }
+  if (action === "DeleteTask") {
+    const [task] =
+      await db`select t.title,p.name from tasks t join patients p on p.id=t.patient
+      where t.id=${data.id} and t.done=${data.done} and t.deleted_at is null for update of t`;
+    if (!task) stale();
+    return { subject: task.name + " · Task #" + data.id + " · " + task.title };
+  }
+  if (action === "ViewPatient" || action === "DeletePatient") {
+    const [patient] =
+      await db`select name from patients p where id=${data.id} and version=${data.version} and deleted_at is null
+      and (${user.role !== "Doctor"} or exists(select 1 from appointments where patient=p.id and doctor=${user.doctor_id} and status!='Cancelled')) for update`;
+    if (!patient) stale();
+    if (
+      action === "DeletePatient" &&
+      (
+        await db`select 1 where exists(select 1 from appointments where patient=${data.id})
+      or exists(select 1 from tasks where patient=${data.id} and deleted_at is null)`
+      ).length
+    )
+      reject(
+        "This patient has linked visits or follow-ups. Their history must be kept.",
+        409,
+      );
+    return { subject: patient.name + " · Patient #" + data.id };
+  }
   if (action === "Patient") {
     if (data.dob > now.today) reject("Date of birth must be today or earlier.");
     if (data.id) {
       const [p] =
-        await db`select version from patients where id=${data.id} for update`;
+        await db`select version from patients where id=${data.id} and deleted_at is null for update`;
       if (!p || p.version !== data.version) stale();
     }
     if (!ack) {
@@ -121,7 +232,7 @@ async function validate(db, action, data, ack) {
         await db`select pg_advisory_xact_lock(hashtext(${key}))`;
       if (
         (
-          await db`select id from patients where id!=${data.id || 0} and (phone=${data.phone} or (lower(name)=lower(${data.name}) and dob=${data.dob})) limit 1`
+          await db`select id from patients where deleted_at is null and id!=${data.id || 0} and (phone=${data.phone} or (lower(name)=lower(${data.name}) and dob=${data.dob})) limit 1`
         ).length
       )
         reject("Possible duplicate. Review existing matches.", 409);
@@ -129,7 +240,9 @@ async function validate(db, action, data, ack) {
   }
   if (
     data.patient &&
-    !(await db`select id from patients where id=${data.patient}`).length
+    !(
+      await db`select id from patients where id=${data.patient} and deleted_at is null for share`
+    ).length
   )
     reject("Choose an existing patient.");
   if (action === "Appointment") return checkAppointment(db, data, now);
@@ -141,19 +254,22 @@ async function validate(db, action, data, ack) {
   )
     reject("Choose an active front-desk staff member.");
 }
-export async function prepare(token, body) {
-  if (!Object.hasOwn(schemas, body.action)) reject("Unknown action");
+export async function prepare(user, token, body) {
+  authorize(user, body.action);
+  if (typeof body.action !== "string" || !Object.hasOwn(schemas, body.action))
+    reject("Unknown action");
   const { action } = body,
     data = schemas[action].parse(body.data);
   const key = crypto.randomUUID(),
     ack = body.ack === true,
     source = body.assisted === true ? "Assisted" : "Staff";
-  await q.begin(async (db) => {
-    await validate(db, action, data, ack);
+  const subject = await q.begin(async (db) => {
+    const current = await validate(db, user, action, data, ack);
     await db`delete from reviews where expiry<=now()`;
     await db`insert into reviews values(${key},${token},${action},${db.json({ data, ack, source })},now()+interval '5 minutes')`;
+    return current?.subject;
   });
-  return { key, data };
+  return { key, data, subject, approval: approval(action, data) };
 }
 export async function confirm(user, token, body) {
   const key = z.uuid().parse(body.key);
@@ -161,19 +277,50 @@ export async function confirm(user, token, body) {
     const [rev] =
       await db`select * from reviews where token=${key} and session=${token} and expiry>now() for update`;
     if (!rev) reject("Review expired. Review again.", 410);
+    authorize(user, rev.action);
     const [prev] = await db`select record as id from audit where token=${key}`;
     if (prev) return prev;
     const {
       action,
       payload: { data, ack, source },
     } = rev;
-    const current = await validate(db, action, data, ack);
+    const challenge = approval(action, data);
+    if (
+      challenge &&
+      (typeof body.phrase !== "string" ||
+        body.phrase.trim().toUpperCase() !== challenge.word)
+    )
+      reject(
+        "Type " + challenge.word + " in the confirmation box to continue.",
+        400,
+      );
+    const current = await validate(db, user, action, data, ack);
     const { id, version, ...values } = data;
     let row,
       event = action;
-    if (action === "Complete") {
+    if (action === "ViewAudit") {
+      row = { id: user.id };
+      event = "Opened recent activity";
+    } else if (action === "ViewPatient") {
+      row = { id };
+      event = "Opened patient history";
+    } else if (action === "DeletePatient") {
       [row] =
-        await db`update tasks set done=true where id=${id} and not done returning id`;
+        await db`update patients set deleted_at=now(),version=version+1 where id=${id} returning id`;
+      event = "Deleted patient";
+    } else if (action === "DeleteTask") {
+      [row] =
+        await db`update tasks set deleted_at=now() where id=${id} returning id`;
+      event = "Deleted follow-up";
+    } else if (action === "Access") {
+      const [account] =
+        await db`update staff set active=${data.active},access_version=access_version+1,failures=0,blocked_until=null where id=${id} returning name`;
+      await db`delete from sessions where actor=${account.name}`;
+      row = { id };
+      event = data.active ? "Enabled account" : "Disabled account";
+    } else if (action === "Complete") {
+      [row] =
+        await db`update tasks set done=true where id=${id} and not done and deleted_at is null returning id`;
       event = "Completed follow-up";
     } else {
       const table = db(

@@ -81,46 +81,27 @@ export async function changePassword(user, body, reply) {
 }
 export async function manageStaff(user, body) {
   if (user.role !== "Admin") reject("Administrator access required", 403);
-  if (body.action === "access") {
-    const { id, active } = z
-      .object({ id: z.number().int().positive(), active: z.boolean() })
-      .parse(body);
-    if (id === user.id) reject("You cannot change your own access");
-    await q.begin(async (db) => {
-      const [target] =
-        await db`update staff set active=${active},failures=0,blocked_until=null where id=${id} and active!=${active} returning name`;
-      if (!target) reject("Staff account changed. Refresh first.", 409);
-      await db`delete from sessions where actor=${target.name}`;
-      await logEvent(
-        db,
-        user,
-        active ? "Enabled account" : "Disabled account",
-        id,
-      );
-    });
-  } else {
-    const { name, role, department, password } = z
-      .object({
-        action: z.literal("create"),
-        name: nameSchema,
-        role: z.enum(["Doctor", "Admin", "Receptionist"]),
-        department: nameSchema.optional(),
-        password: newPassword,
-      })
-      .parse(body);
-    if (role === "Doctor" && !department) reject("Enter a department");
-    const hash = await hashPassword(password);
-    await q.begin(async (db) => {
-      let doctor = null;
-      if (role === "Doctor") {
-        const [entry] =
-          await db`insert into doctors(name,department) values(${name},${department}) on conflict(name) do update set department=excluded.department returning id`;
-        doctor = entry.id;
-      }
-      const [row] =
-        await db`insert into staff(name,role,hash,doctor_id) values(${name},${role},${hash},${doctor}) returning id`;
-      await logEvent(db, user, "Created " + role, row.id);
-    });
-  }
+  const { name, role, department, password } = z
+    .object({
+      action: z.literal("create"),
+      name: nameSchema,
+      role: z.enum(["Doctor", "Admin", "Receptionist"]),
+      department: nameSchema.optional(),
+      password: newPassword,
+    })
+    .parse(body);
+  if (role === "Doctor" && !department) reject("Enter a department");
+  const hash = await hashPassword(password);
+  await q.begin(async (db) => {
+    let doctor = null;
+    if (role === "Doctor") {
+      const [entry] =
+        await db`insert into doctors(name,department) values(${name},${department}) on conflict(name) do update set department=excluded.department returning id`;
+      doctor = entry.id;
+    }
+    const [row] =
+      await db`insert into staff(name,role,hash,doctor_id) values(${name},${role},${hash},${doctor}) returning id`;
+    await logEvent(db, user, "Created " + role, row.id);
+  });
   return { ok: true };
 }

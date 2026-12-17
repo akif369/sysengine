@@ -7,9 +7,14 @@ export class ApiError extends Error {
     super(message);
   }
 }
-export async function api(method: string, data: Row = {}) {
+export async function api(
+  method: string,
+  data: Row = {},
+  signal?: AbortSignal,
+) {
   const response = await fetch("/api/" + method, {
     method: "POST",
+    signal,
     headers: { "Content-Type": "application/json", "x-crm": "1" },
     body: JSON.stringify(data),
   });

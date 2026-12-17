@@ -54,7 +54,8 @@ const test = await post("review", {
 });
 assert.equal(test.status, 200);
 const { key } = await test.json();
-assert.equal((await post("confirm", { key })).status, 200);
+assert.equal((await post("confirm", { key })).status, 400);
+assert.equal((await post("confirm", { key, phrase: "CONFIRM" })).status, 200);
 assert.equal((await post("logout")).status, 200);
 assert.equal((await post("data")).status, 401);
 console.log("PASS private staff creation, patient review and logout");

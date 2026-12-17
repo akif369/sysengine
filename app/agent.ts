@@ -4,15 +4,30 @@ export function shift(day: string, n: number) {
 export function parse(
   message: string,
   db: any,
-  extra: Record<string, string> = {},
+  extra: Partial<
+    Record<
+      | "intent"
+      | "name"
+      | "phone"
+      | "dob"
+      | "doctorName"
+      | "day"
+      | "slot"
+      | "title",
+      string
+    >
+  > & { bookAfter?: boolean } = {},
   current = "",
 ) {
   const { today, patients, doctors } = db;
   const text = message.trim(),
     lower = text.toLowerCase();
-  const booking = /book|schedule|appointment|visit/i.test(text);
+  const booking =
+    extra.bookAfter === true || /book|schedule|appointment|visit/i.test(text);
   const type =
     current ||
+    (["Patient", "Appointment", "Follow-up"].includes(extra.intent) &&
+      extra.intent) ||
     (/follow.?up/i.test(text)
       ? "Follow-up"
       : booking && !/register|new patient|add (a )?patient/i.test(text)
@@ -36,7 +51,7 @@ export function parse(
     ?.replace(/^(?:(?:a |new |a new )?patient )?(?:named )?/i, "")
     .trim();
   const time =
-    lower.match(/(?:at\s+|\b)(\d{1,2})(?::([03]0))?\s*(am|pm)\b/) ||
+    lower.match(/(?:at\s+|\b)([1-9]|0[1-9]|1[0-2])(?::([03]0))?\s*(am|pm)\b/) ||
     lower.match(/\b(\d{1,2}):([03]0)\b/);
   const slot = time
     ? String(
@@ -47,23 +62,31 @@ export function parse(
     : extra.slot;
   const day = /tomorrow/i.test(text)
     ? shift(today, 1)
-    : /today/i.test(text)
-      ? today
-      : text.replace(raw || "", "").match(/\d{4}-\d\d-\d\d/)?.[0] || extra.day;
+    : /yesterday/i.test(text)
+      ? shift(today, -1)
+      : /today/i.test(text)
+        ? today
+        : text.replace(raw || "", "").match(/\d{4}-\d\d-\d\d/)?.[0] ||
+          extra.day;
   const doc = (
-    lower.match(/(?:dr\.?|doctor)\s+([a-z]+)/)?.[1] ||
     extra.doctorName ||
+    lower.match(/(?:dr\.?|doctor)\s+([a-z]+)/)?.[1] ||
     ""
-  ).toLowerCase();
+  )
+    .toLowerCase()
+    .replace(/^dr\.?\s+/, "");
   const docs = doctors.filter(
     (d: any) =>
-      doc && d.name.toLowerCase().split(" ").includes(doc.split(" ")[0]),
+      doc &&
+      d.active !== false &&
+      (d.name.toLowerCase() === doc ||
+        d.name.toLowerCase().split(" ").includes(doc)),
   );
   const matches = patients.filter(
     (p: any) =>
       lower.includes(p.name.toLowerCase()) ||
       p.phone === phone ||
-      p.name === extra.name,
+      p.name.toLowerCase() === extra.name?.toLowerCase(),
   );
   const appointment = {
     patient: matches.length === 1 ? matches[0].id : undefined,
@@ -71,7 +94,7 @@ export function parse(
     slot,
     doctor: docs.length === 1 ? docs[0].id : undefined,
   };
-  const data =
+  const data: Record<string, string | number | undefined> =
     type === "Patient"
       ? {
           name:
@@ -81,8 +104,8 @@ export function parse(
             lower.includes(matches[0].name.toLowerCase())
               ? matches[0].name
               : undefined),
-          phone: phone || extra.phone,
-          dob: dob || extra.dob,
+          phone: extra.phone || phone,
+          dob: extra.dob || dob,
         }
       : type === "Appointment"
         ? appointment

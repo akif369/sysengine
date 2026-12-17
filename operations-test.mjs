@@ -53,7 +53,14 @@ await admin("staff", {
 });
 await login(staff, name, password);
 const id = (await staff("data")).user.id;
-await admin("staff", { action: "access", id, active: false });
+await admin("staff", { action: "access", id, active: false }, 400);
+const access = await admin("review", {
+  action: "Access",
+  data: { id, version: 1, active: false },
+});
+await admin("confirm", { key: access.key }, 400);
+await staff("data");
+await admin("confirm", { key: access.key, phrase: "CONFIRM" });
 await staff("data", {}, 401);
 const initial = await desk("data");
 const patient = initial.patients[0];
@@ -62,9 +69,10 @@ const review = async (action, data) =>
 const first = await review("Patient", patient);
 const second = await review("Patient", patient);
 await admin("confirm", { key: first.key }, 410);
-const saved = await desk("confirm", { key: first.key });
+await desk("confirm", { key: first.key }, 400);
+const saved = await desk("confirm", { key: first.key, phrase: "confirm" });
 assert.deepEqual(await desk("confirm", { key: first.key }), saved);
-await desk("confirm", { key: second.key }, 409);
+await desk("confirm", { key: second.key, phrase: "confirm" }, 409);
 const old = await review("Follow-up", {
   day: "2026-01-01",
   owner: initial.user.name,

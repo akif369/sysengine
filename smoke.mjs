@@ -19,11 +19,8 @@ try {
     });
   const getData = async () => (await post("data")).json();
   const initial = await getData();
-  assert.equal(
-    initial.ai,
-    false,
-    "Run with the local assistant for repeatable tests",
-  );
+  if (initial.ai) await page.getByLabel("Assistant model").selectOption("");
+  await page.route("**/api/parse", (route) => route.abort());
   const phone = "000" + Date.now().toString().slice(-7);
   const doctor = initial.doctors[0];
   let day = initial.today;
@@ -62,6 +59,7 @@ try {
   await draft();
   await page.fill("#field-name", "Tara Sen Demo " + phone.slice(-6));
   await click("Review details");
+  await page.fill("#approval-phrase", "confirm");
   await click("Confirm and save");
   await page.locator("#field-slot").waitFor();
   await page.locator("#field-review:enabled").waitFor();

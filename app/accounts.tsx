@@ -84,23 +84,13 @@ export function Login({ refresh }: { refresh: () => Promise<void> }) {
   );
 }
 
-export function Staff({ staff, user, refresh }: Row) {
+export function Staff({ staff, user, refresh, reviewAccess }: Row) {
   const [create, setCreate] = useState(false),
     [role, setRole] = useState("Receptionist"),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
   async function save(form: Row) {
-    if (
-      !confirm(
-        form.action === "create"
-          ? "Create " + form.role + " account for " + form.name + "?"
-          : (form.active
-              ? "Enable access for "
-              : "Disable access and sign out ") +
-              form.name +
-              "?",
-      )
-    )
+    if (!confirm("Create " + form.role + " account for " + form.name + "?"))
       return;
     setBusy(true);
     setError("");
@@ -213,14 +203,21 @@ export function Staff({ staff, user, refresh }: Row) {
                   {user.role === "Admin" && user.id !== u.id && (
                     <button
                       disabled={busy}
-                      onClick={() =>
-                        save({
-                          action: "access",
-                          id: u.id,
-                          name: u.name,
-                          active: !u.active,
-                        })
-                      }
+                      onClick={async () => {
+                        setBusy(true);
+                        setError("");
+                        try {
+                          await reviewAccess("Access", {
+                            id: u.id,
+                            version: u.version,
+                            active: !u.active,
+                          });
+                        } catch (e: any) {
+                          setError(e.message);
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
                     >
                       {u.active ? "Disable" : "Enable"}
                     </button>

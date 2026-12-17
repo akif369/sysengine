@@ -15,26 +15,45 @@ Administrators can create and disable accounts under Staff. A doctor account als
 - Filter **Follow-ups** by owner, due date or completion. A sidebar count shows overdue open items.
 - New visits use future half-hour slots. Both patient and doctor are reserved. The server rechecks record versions on save. Reopen the latest version if another staff member changed a patient or visit.
 
-## Try the assistant
+## Working with Cleo
 
-- Show the waiting queue
-- Show overdue follow-ups
-- Show history for Priya Sharma
+Open **AI Assistant** and say “hi” for a greeting, today’s schedule totals and shortcuts. Try these requests with fictional demo records. Substitute real record numbers from your demo.
 
-- Register Leena Jose, phone 0001112223, DOB 1992-04-16 and book with Dr Shah tomorrow at 2 pm
-- Find patients named Priya
-- Show tomorrow's appointments
-- Book Priya Sharma with Dr Patel tomorrow at 3 pm
+- “How many appointments are there today?” then “What about tomorrow?”
+- “Find patients named Priya” then “Show her history”
+- “Show the waiting queue” or “Check in patient #4”
+- “When is Dr Shah free tomorrow?”
+- “Register Leena Jose, phone 0001112223, DOB 1992-04-16 and book with Dr Shah tomorrow at 2 pm”
+- “Update patient #17 phone to 0001112299”
+- “Reschedule appointment #8 to tomorrow at 4 pm” or “Cancel appointment #8”
+- “Create a follow-up to call back for Priya Sharma tomorrow”, “Show overdue follow-ups”, “Complete task #1” or “Delete follow-up #1”
+- Administrators can also ask “Open recent activity”, “Disable staff #4” or “Delete patient #17”.
 
-Review and confirm the patient first. Check and confirm the appointment separately. The cursor is visual. React Hook Form controls the values. The server validates the draft and saves a snapshot for five minutes. The confirmation endpoint accepts its single-session key. A second confirmation with that key returns the existing result. Times use Asia/Kolkata and fixed half-hour slots from 9 am to 5 pm. Click a schedule row to change status, reschedule or cancel.
+Cleo uses the signed-in workspace. Doctors retain their existing restricted view. Record matching, counts, slot checks and status transitions use the CRM’s data. The thread keeps up to 20 exchanges in page memory. **New chat** clears it. **Stop agent** interrupts a request or form fill. You can edit the draft yourself. The on-screen pointer shows the field Cleo is filling. It never types an approval.
 
-Local commands are rule-based. For optional OpenAI field extraction set OPENAI_API_KEY in a local .env file and run `docker compose up -d`. When enabled, form commands go to OpenAI. Keep all data fictional. The assistant never receives a database write tool. The Assisted label in the audit history is reported by the client. It is informational.
+Review each write separately, including a registration and its linked booking. Use **CONFIRM** to open confidential patient history or admin activity through Cleo, register or edit a patient, move or cancel a booking, record a no-show or change staff access. Use **DELETE** to remove a follow-up or an unlinked patient. The keyword goes in the review box. Chat messages cannot authorize actions. Each server review binds the session, operation and validated values for five minutes. The API checks the keyword, permissions and current records at confirmation. Retrying a successful request returns the original receipt. Changes and audit events commit together.
+
+Patient deletion is admin-only and blocked for patients with appointments or remaining follow-ups. Deleted patients and follow-ups are hidden with a deletion timestamp. There is no permanent erase or restore command. Removing a visit means cancelling it and retaining history. Staff creation and passwords stay in the manual forms. Times use Asia/Kolkata and half-hour slots from 9 am to 5 pm.
+
+The typed prompt for viewing private information is an assistant safeguard. The regular authenticated workspace still loads the fields each role can see and manual access works as before. The Assisted source on audit entries is a client label. The API decides when confirmation is required independently of that label.
+
+## NVIDIA assistant
+
+The model picker below the message box offers **NVIDIA · Lightning** (default), **NVIDIA · Bolt** and **Local only**. Model choices apply until the page reloads. Lightning and Bolt use the NVIDIA-hosted Nemotron 3.5 models. Set `NVIDIA_MODEL` to `nvidia/nemotron-3.5-lightning-30b-a3b` or `nvidia/nemotron-3.5-bolt-e4b` to select the server default.
+
+The demo API reads `NVIDIA_API_KEY` from `~/.config/sysengine/nvidia.env` in the host user's home directory. Keep the file outside the repository and restrict access to your account. Set `NVIDIA_ENV_FILE` to override this location. After changing the key, run `docker compose up -d --no-deps --force-recreate api` and refresh the browser. Treat Docker environment and configuration dumps as sensitive.
+
+Only use fictional information with the hosted models. When enabled, NVIDIA may receive typed messages, the current date, form type, a topic label and the previous conversational question and answer for a follow-up. The app does not attach database rows, form contents, tool results, or approval inputs. Text you type can itself contain private information. Keep secrets and real patient information out of chat. Choose **Local only** to keep all requests within the CRM.
+
+The server validates structured provider responses. Cleo can respond conversationally or select a supported tool. Many direct requests, including deletions and staff access changes, are handled locally. Models have no SQL, browser scripting, confirmation or credential tools.
+
+Without a key, or with `CRM_LOCAL_ONLY=true` in the demo Compose environment, only rule-based commands run. If an NVIDIA request fails, the assistant shows a notice and tries the local parser. The private deployment uses separate credentials and does not load the demo key file.
 
 ## Private Compose deployment
 
 This is a separate single-hospital configuration for evaluation behind an HTTPS reverse proxy. It uses a compiled Next.js image, a separate PostgreSQL volume and a database login for the API with limited table grants. The default Compose project remains a local demo.
 
-1. Copy `.env.example` to `.env.private` and generate three distinct random passwords of 15–128 characters. Keep this file private. The administrator name and password are used only to initialize a fresh installation. Leave `OPENAI_API_KEY` blank for local command handling.
+1. Copy `.env.example` to `.env.private` and generate three distinct random passwords of 15–128 characters. Keep this file private. The administrator name and password are used only to initialize a fresh installation. Leave `NVIDIA_API_KEY` blank for local command handling.
 2. Run `docker compose --env-file .env.private -f compose.private.yaml up -d --build --wait`. The web listener defaults to loopback port 3100. The API and database have no published ports.
 3. Configure HTTPS on your own hostname and route it to the web listener. The private session cookie requires a secure context. Request `/api/health` to check database connectivity.
 4. Sign in as the configured administrator. Add doctors and receptionists under Staff. Remove the bootstrap password from the environment file after setup and recreate the migration container. Keep database credentials for subsequent starts.
@@ -44,9 +63,10 @@ Before moving from synthetic data to hospital use, review access and retention p
 
 ## Verification
 
-Run `npm ci` and `npm run check` with Node 24. The browser suite requires Chrome. Run it on a **fresh disposable demo** since it adds accounts, edits fictional visits and writes follow-ups. Leave the OpenAI key unset. From PowerShell run
+Run `npm ci` and `npm run check` with Node 24. The browser suite requires Chrome. Run it on a **fresh disposable demo** since it adds accounts, edits fictional visits and writes follow-ups. The default suite runs local commands. From PowerShell run
 
 ```powershell
+$env:CRM_LOCAL_ONLY="true"
 $env:WEB_PORT="3199"
 $env:CRM_TEST_URL="http://localhost:3199"
 docker compose -p sysengine-test up -d --wait
@@ -54,7 +74,9 @@ npm test
 docker compose -p sysengine-test down
 ```
 
-The suite checks assistant drafts, cancellation, conflicts, role restrictions, disabled sessions, stale edits, repeated confirmations, visit progression and follow-ups. `private-check.mjs` is a separate integration test for a fresh disposable private stack. It requires `PRIVATE_PORT` and `CRM_ADMIN_PASSWORD` in the process environment, assumes the default administrator name and writes fictional records.
+The suite checks assistant drafts, cancellation, conflicts, role restrictions, disabled sessions, stale edits, repeated confirmations, visit progression, follow-ups, conversational lookups, typed approval, linked-record protection, deletion and mobile layout. `private-check.mjs` is a separate integration test for a fresh disposable private stack. It requires `PRIVATE_PORT` and `CRM_ADMIN_PASSWORD` in the process environment, assumes the default administrator name and writes fictional records.
+
+For an optional live demo check with both NVIDIA models enabled, run `node nvidia-test.mjs` against the NVIDIA-enabled demo with `CRM_TEST_URL` set to its URL. This sends two fictional form commands and a greeting, cancels the drafts and checks local mode and simulated service failure.
 
 ## Design
 

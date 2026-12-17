@@ -31,7 +31,15 @@ import {
   ClipboardList,
   Check,
 } from "lucide-react";
-import { shift, parse, wait } from "./agent";
+import { shift, wait } from "./agent";
+import {
+  decide,
+  localIntent,
+  slots,
+  secretPattern,
+  type Topic,
+} from "./assistant";
+import { ApprovalBox, Conversation, type Turn } from "./conversation";
 import { api, ApiError, Row } from "./client";
 import { Login, Staff, Account } from "./accounts";
 import { statuses, transitions, reserved, queueActions } from "./workflow.mjs";
@@ -75,6 +83,11 @@ const fields: Row = {
   Appointment: ["patient", "doctor", "day", "slot", "status"],
   "Follow-up": ["patient", "title", "owner", "day"],
   Complete: [],
+  DeletePatient: [],
+  DeleteTask: [],
+  ViewPatient: [],
+  ViewAudit: [],
+  Access: [],
 };
 const initials = (name = "") =>
   name
@@ -92,11 +105,6 @@ const hour = (s: string) =>
   (+s.slice(0, 2) % 12 || 12) +
   s.slice(2) +
   (+s.slice(0, 2) >= 12 ? " PM" : " AM");
-const slots = Array.from(
-  { length: 16 },
-  (_, i) =>
-    String(9 + Math.floor(i / 2)).padStart(2, "0") + (i % 2 ? ":30" : ":00"),
-);
 function Avatar({ name, id = 0 }: Row) {
   return <i className={"avatar c" + (id % 6)}>{initials(name)}</i>;
 }
@@ -130,6 +138,27 @@ function Spark({ values }: { values: number[] }) {
   );
 }
 export default function Home() {
+  const [chosenModel, chooseModel] = useState<string>();
+  const [thread, setThread] = useState<Turn[]>([]);
+  const [directoryOnly, setDirectoryOnly] = useState(false);
+  const pendingEdit = useRef<Row>(undefined);
+  const [phrase, setPhrase] = useState("");
+  const context = useRef<Topic>({});
+  const previousChat = useRef<{ question: string; answer: string }>(undefined);
+  const pending = useRef<AbortController>(null);
+  function updateTurn(change: Partial<Turn>) {
+    setThread((old) => [...old.slice(0, -1), { ...old.at(-1), ...change }]);
+  }
+  function H(reply: string) {
+    updateTurn({ reply });
+  }
+  function newChat() {
+    stop();
+    context.current = {};
+    previousChat.current = undefined;
+    G("");
+    setThread([]);
+  }
   const [profile, setProfile] = useState<number>(),
     [scope, setScope] = useState("Open"),
     [offline, setOffline] = useState(false),
@@ -145,8 +174,6 @@ export default function Home() {
     [review, R] = useState<Row>(),
     [error, E] = useState(""),
     [msg, G] = useState(""),
-    [reply, H] = useState(""),
-    [last, L] = useState(""),
     [cursor, C] = useState<any>(),
     [busy, F] = useState(false),
     [saving, V] = useState(false),
@@ -176,6 +203,7 @@ export default function Home() {
       D(d);
       setOffline(false);
       B((old) => old || d.today);
+      return d;
     } catch (e) {
       if (request !== revision.current) return;
       if (e instanceof ApiError && e.status === 401) {
@@ -213,18 +241,22 @@ export default function Home() {
     };
   }, [db?.user.id, saving]);
   function discard() {
+    setPhrase("");
     if (review) api("discard", { key: review.key }).catch(() => {});
     R(undefined);
   }
   function stop() {
     run.current++;
+    pending.current?.abort();
     C(null);
     F(false);
   }
   function close(saved = false) {
     stop();
+    pendingEdit.current = undefined;
     E("");
     T("");
+    setPhrase("");
     if (saved) R(undefined);
     else discard();
     setAssisted(false);
@@ -234,6 +266,7 @@ export default function Home() {
   function go(i: number) {
     if (saving) return;
     close();
+    setDirectoryOnly(false);
     setProfile(undefined);
     setScope("Open");
     setQueueFilter("All");
@@ -256,6 +289,34 @@ export default function Home() {
     N(follow);
     if (innerWidth <= 1050) A(false);
   }
+  const direct = [
+    "ViewPatient",
+    "ViewAudit",
+    "DeletePatient",
+    "DeleteTask",
+    "Access",
+  ].includes(type);
+  const challenge = review?.approval;
+  const ready = !challenge || phrase.trim().toUpperCase() === challenge.word;
+  useEffect(() => {
+    if (!challenge) return;
+    const el = document.getElementById("approval-phrase");
+    if (!el) return;
+    el.scrollIntoView({ block: "nearest" });
+    el.focus({ preventScroll: true });
+    if (reduce) return;
+    const rect = el.getBoundingClientRect();
+    C({
+      x: rect.right - 130,
+      y: rect.y + (rect.height - 32) / 2,
+      field: "approval",
+    });
+    const timer = setTimeout(() => C(null), 2300);
+    return () => {
+      clearTimeout(timer);
+      C(null);
+    };
+  }, [challenge, reduce]);
   if (!db)
     return db === null ? (
       <Login refresh={refresh} />
@@ -263,6 +324,7 @@ export default function Home() {
       <div className="login">Opening workspace…</div>
     );
   const { patients, appointments, doctors, staff, tasks, user, today } = db;
+  const activeModel = db.ai ? (chosenModel ?? db.model) : "";
   const patient = (id: any) => patients.find((p: Row) => p.id == id)?.name;
   const doctor = (id: any) => doctors.find((p: Row) => p.id == id);
   const matches = (...args: any[]) =>
@@ -339,12 +401,13 @@ export default function Home() {
     ).map((x: string) => [x, x]),
     slot: available.map((x) => [x, hour(x)]),
   };
-  async function fill(t: string, data: Row) {
+  async function fill(t: string, data: Row, receipt = "") {
     const key = ++run.current;
     setAssisted(true);
     F(true);
     await wait(120);
     let unavailable = false;
+    let invalidStatus = false;
     for (const field of [...fields[t], "review"]) {
       if (key !== run.current) return;
       const value = data[field];
@@ -355,6 +418,7 @@ export default function Home() {
         el.tagName === "SELECT" &&
         ![...el.querySelectorAll("option")].some((x) => x.value == value)
       ) {
+        if (field === "status") invalidStatus = true;
         if (field === "slot") {
           unavailable = true;
           setValue("slot", "");
@@ -384,118 +448,208 @@ export default function Home() {
     if (key !== run.current) return;
     const missing = fields[t].filter((f: string) => !getValues(f));
     H(
-      unavailable
-        ? "That time is unavailable. Choose an open time in the form."
-        : missing.length
-          ? "Please complete " +
-            missing.map((f: string) => labels[f]).join(", ") +
-            "."
-          : "Review the details, then confirm to save.",
+      invalidStatus
+        ? "That status isn’t available for this visit. Check its date and current status."
+        : unavailable
+          ? "That time is unavailable. Choose an open time in the form."
+          : missing.length
+            ? "Please complete " +
+              missing.map((f: string) => labels[f]).join(", ") +
+              "."
+            : "Review the details, then confirm to save.",
     );
+    updateTurn({ tool: receipt + "Prepared " + t.toLowerCase() + " draft" });
     F(false);
     await wait(1900);
     if (key === run.current) C(null);
   }
+  async function requestApproval(
+    action: string,
+    data: Row,
+    fromChat = false,
+    edit?: Row,
+  ) {
+    if (saving || review || type) return;
+    V(true);
+    F(false);
+    E("");
+    try {
+      const snapshot = await api("review", {
+        action,
+        data,
+        assisted: fromChat,
+      });
+      stop();
+      pendingEdit.current = edit;
+      reset({});
+      setAssisted(fromChat);
+      setPhrase("");
+      T(action);
+      R(snapshot);
+      if (fromChat)
+        updateTurn({
+          tool: "Waiting for approval",
+          reply:
+            "Check the selected record and type " +
+            snapshot.approval.word +
+            " in the review box to continue.",
+        });
+      if (innerWidth <= 1050) A(false);
+    } catch (e: any) {
+      if (fromChat) updateTurn({ reply: e.message, tool: "No action taken" });
+      else throw e;
+    } finally {
+      V(false);
+    }
+  }
   async function ask(input: string) {
     const text = input.trim();
     if (!text || busy || saving || review) return;
-    L(text);
+    const local = localIntent(text, context.current, type);
+    const question = secretPattern.test(text)
+      ? "[Private message withheld]"
+      : text;
+    setThread((old) => [...old.slice(-19), { question }]);
     G("");
-    H("");
     E("");
-    if (
-      !type &&
-      /^(show|open|find|list)/i.test(text) &&
-      /queue|waiting|follow.up|overdue|history/i.test(text)
-    ) {
-      const history = /history/i.test(text);
-      go(history ? 1 : /queue|waiting/i.test(text) ? 7 : 4);
-      if (history) {
-        const people = patients.filter((p: Row) =>
-          text.toLowerCase().includes(p.name.toLowerCase()),
-        );
-        if (people.length === 1) setProfile(people[0].id);
-        else {
-          H("Choose the patient to see their history.");
-          return;
+    if (type === "Complete") {
+      H("Review the follow-up in the open dialog.");
+      return;
+    }
+    const key = ++run.current;
+    const controller = new AbortController();
+    pending.current = controller;
+    F(true);
+    try {
+      let model: Row = {};
+      // Simple commands and sensitive lookups can stay entirely in the workspace.
+      if (
+        activeModel &&
+        (!local ||
+          ["Greeting", "Patient", "Appointment", "Follow-up"].includes(local))
+      ) {
+        try {
+          model = await api(
+            "parse",
+            {
+              message: text,
+              form: type || undefined,
+              model: activeModel,
+              topic: context.current.topic,
+              previous: local ? undefined : previousChat.current,
+            },
+            controller.signal,
+          );
+        } catch {
+          if (key !== run.current) return;
+          updateTurn({ fallback: true });
         }
       }
-      if (/overdue/i.test(text)) setScope("Overdue");
-      if (/waiting/i.test(text)) setQueueFilter("Waiting");
-      H("Opened the requested view.");
-      if (innerWidth <= 1050) A(false);
-      return;
-    }
-    if (!type && /^(show|find|list|search|open)/i.test(text)) {
-      const index = /appointment|schedule/i.test(text)
-        ? 2
-        : /doctor/i.test(text)
-          ? 3
-          : 1;
-      go(index);
-      if (/tomorrow/i.test(text)) B(shift(today, 1));
-      if (index === 1)
-        S(
-          text
-            .replace(
-              /^(show|find|list|search|open)( me)?( all)?( for)?( patients?)?( named)?/i,
-              "",
-            )
-            .trim(),
-        );
-      H("Opened " + pages[index] + ".");
-      if (innerWidth <= 1050) A(false);
-      return;
-    }
-    if (readOnly) {
-      H("Your account has read-only access.");
-      return;
-    }
-    if (
-      !type &&
-      !/register|patient|add|book|appointment|follow.up|schedule/i.test(text)
-    ) {
-      H(
-        "Try “Register Maya Rao, phone 9000000001, DOB 1990-03-12” or “Show today’s appointments”.",
-      );
-      return;
-    }
-    let extra = {};
-    if (db.ai) {
-      const key = ++run.current;
-      F(true);
-      try {
-        extra = await api("parse", { message: text });
-      } catch {
-        H("Using local commands.");
-      }
       if (key !== run.current) return;
-      F(false);
-    }
-    const plan = parse(text, db, extra, type);
-    if (type) {
-      const changed = Object.entries(plan.data).filter(
-        ([key, value]) => value && getValues(key) && getValues(key) != value,
+      previousChat.current = undefined;
+      const intent = local || model.intent;
+      const conversational = [
+        "Chat",
+        "Help",
+        "Thanks",
+        "Approval",
+        "Secret",
+        "Unsupported",
+        "Bulk",
+        "Hold",
+      ].includes(intent);
+      const currentDb = conversational || type ? db : await refresh();
+      if (key !== run.current || !currentDb) return;
+      const result = decide(
+        text,
+        currentDb,
+        { ...context.current, patient: profile ?? context.current.patient },
+        local,
+        model,
+        type,
       );
-      if (
-        changed.length &&
-        !confirm(
-          "Replace " +
-            changed.map(([key]) => labels[key]).join(", ") +
-            " in this draft?",
-        )
-      )
+      if (!local && model.intent === "Chat" && model.reply)
+        previousChat.current = { question, answer: model.reply };
+      if (result.context) context.current = result.context;
+      updateTurn({
+        reply: result.reply,
+        tool: result.tool,
+        suggestions: result.suggestions,
+      });
+      if (result.review) {
+        await requestApproval(result.review.type, result.review.data, true);
         return;
-      K(false);
+      }
+      if (result.view) {
+        const view = result.view;
+        go(view.page);
+        setDirectoryOnly(view.page === 1);
+        B(view.day || currentDb.today);
+        S(view.search || "");
+        setScope(view.scope || "Open");
+        setQueueFilter(view.queue || "All");
+        if (innerWidth <= 1050 && /^(open|show|list|find|search)/i.test(text))
+          A(false);
+        return;
+      }
+      if (!result.draft) return;
+      const plan = result.draft;
+      if (
+        !type &&
+        plan.type === "Patient" &&
+        plan.row?.id &&
+        profile !== plan.row.id
+      ) {
+        await requestApproval(
+          "ViewPatient",
+          { id: plan.row.id, version: plan.row.version },
+          true,
+          plan.data,
+        );
+        return;
+      }
+      if (type) {
+        const changed = Object.entries(plan.data).filter(
+          ([field, value]) =>
+            value && getValues(field) && getValues(field) != value,
+        );
+        if (
+          changed.length &&
+          !confirm(
+            "Replace " +
+              changed.map(([field]) => labels[field]).join(", ") +
+              " in this draft?",
+          )
+        ) {
+          updateTurn({
+            reply: "I kept your draft unchanged.",
+            tool: undefined,
+          });
+          return;
+        }
+        K(false);
+        if (innerWidth <= 1050) A(false);
+      } else {
+        go(plan.type === "Patient" ? 1 : plan.type === "Appointment" ? 2 : 4);
+        setDirectoryOnly(plan.type === "Patient");
+        open(plan.type, plan.row, plan.next);
+      }
+      await fill(plan.type, plan.data);
+    } catch (e: any) {
+      if (key === run.current)
+        updateTurn({
+          reply:
+            e instanceof ApiError
+              ? e.message
+              : "I couldn’t refresh the workspace. Please try again.",
+          tool: undefined,
+        });
+    } finally {
+      if (key === run.current) F(false);
     }
-    if (!type) {
-      go(plan.type === "Patient" ? 1 : plan.type === "Appointment" ? 2 : 4);
-      open(plan.type, {}, plan.next);
-    } else if (innerWidth <= 1050) A(false);
-    await fill(plan.type, plan.data);
   }
   async function submit(data: Row) {
-    if (saving || busy) return;
+    if (saving || busy || !ready) return;
     V(true);
     stop();
     E("");
@@ -504,12 +658,63 @@ export default function Home() {
         R(await api("review", { data, action: type, ack, assisted }));
         return;
       }
-      const result = await api("confirm", { key: review.key });
-      await refresh().catch(() => setOffline(true));
-      const saved = type + " #" + result.id + " saved.";
-      H(saved);
-      L("");
-      if (type === "Appointment") {
+      const result = await api("confirm", { key: review.key, phrase });
+      const fresh = await refresh().catch(() => setOffline(true));
+      if (type === "ViewPatient" && pendingEdit.current) {
+        const changes = pendingEdit.current;
+        const row = fresh?.patients.find((p: Row) => p.id === result.id);
+        if (!row || row.version !== review.data.version) {
+          updateTurn({
+            tool: "Stopped",
+            reply:
+              "I couldn’t verify this patient’s current details. Refresh and try again.",
+          });
+          close(true);
+          return;
+        }
+        P(1);
+        setDirectoryOnly(true);
+        setProfile(undefined);
+        open("Patient", row, null, true);
+        fill("Patient", changes);
+        return;
+      }
+      const receipt: Record<string, string> = {
+        ViewAudit: "I opened Recent activity in Settings.",
+        Appointment:
+          "Appointment #" +
+          result.id +
+          " · " +
+          review.data.status +
+          " · " +
+          review.data.day +
+          " at " +
+          review.data.slot +
+          " IST.",
+        Access: review.data.active
+          ? "Staff access enabled."
+          : "Staff access disabled.",
+        DeletePatient: "Patient #" + result.id + " deleted.",
+        DeleteTask: "Follow-up #" + result.id + " deleted.",
+        ViewPatient:
+          "I opened patient #" +
+          result.id +
+          ". Contact details and history are visible in the workspace.",
+        Complete: "Follow-up #" + result.id + " completed.",
+      };
+      const saved = receipt[type] || type + " #" + result.id + " saved.";
+      if (assisted)
+        updateTurn({
+          reply: saved,
+          tool: type === "ViewPatient" ? "Opened patient record" : "Confirmed",
+        });
+      if (type === "ViewPatient" || type === "DeletePatient") {
+        setProfile(type === "ViewPatient" ? result.id : undefined);
+        if (type === "DeletePatient") context.current = {};
+        P(1);
+      } else if (type === "ViewAudit") P(6);
+      else if (type === "Access") P(5);
+      else if (type === "Appointment") {
         if (!isQueue) P(2);
         B(review.data.day);
       } else if (type === "Patient") P(1);
@@ -520,9 +725,10 @@ export default function Home() {
       S("");
       close(true);
       if (next) {
+        updateTurn({ tool: saved + " Preparing appointment…" });
         P(2);
         open("Appointment", {}, null, true);
-        fill("Appointment", { ...next, patient: result.id });
+        fill("Appointment", { ...next, patient: result.id }, saved + " ");
       }
     } catch (e: any) {
       if (review && (!(e instanceof ApiError) || e.status >= 500)) {
@@ -531,12 +737,27 @@ export default function Home() {
         );
         return;
       }
-      E(e.message);
-      discard();
+      if (direct) {
+        if (assisted) updateTurn({ reply: e.message, tool: "No action taken" });
+        else alert(e.message);
+        close();
+      } else {
+        E(e.message);
+        discard();
+      }
       refresh().catch(() => {});
     } finally {
       V(false);
     }
+  }
+  function cancelDraft() {
+    if (saving) return;
+    if (assisted)
+      updateTurn({
+        tool: "Cancelled",
+        reply: direct ? "Request cancelled." : "I discarded this draft.",
+      });
+    close();
   }
   const stats = [
     ["Appointments", CalendarDays],
@@ -546,7 +767,7 @@ export default function Home() {
   const readOnly = user.role === "Doctor";
   return (
     <div className={"shell " + (side ? "withAI " : "") + (menu ? "menu" : "")}>
-      <nav>
+      <nav inert={!!challenge}>
         <div className="logo">
           <b />
           SysEngine
@@ -592,7 +813,7 @@ export default function Home() {
         </button>
       </nav>
       <section>
-        <header>
+        <header inert={!!challenge}>
           <button className="mobile" onClick={() => M(!menu)}>
             <Menu />
           </button>
@@ -611,7 +832,7 @@ export default function Home() {
             <PanelRight />
           </button>
         </header>
-        <main ref={main}>
+        <main ref={main} inert={!!challenge}>
           <div className="row heading">
             <div>
               <h1>{page === 0 ? "Overview" : pages[page]}</h1>
@@ -834,18 +1055,26 @@ export default function Home() {
                     .filter(
                       (p: Row) =>
                         (scope !== "New today" || p.created === today) &&
-                        matches(p.name, p.phone, p.id),
+                        (search.startsWith("#")
+                          ? search === "#" + p.id
+                          : matches(p.name, p.phone, p.id)),
                     )
                     .map((p: Row) => (
                       <tr key={p.id}>
                         <td>
-                          <button onClick={() => setProfile(p.id)}>
+                          <button
+                            onClick={() =>
+                              directoryOnly
+                                ? ask("Show history for patient #" + p.id)
+                                : setProfile(p.id)
+                            }
+                          >
                             <Avatar {...p} />
                             {p.name} · #{p.id}
                           </button>
                         </td>
-                        <td>{p.phone}</td>
-                        <td>{p.dob}</td>
+                        <td>{directoryOnly ? "Private" : p.phone}</td>
+                        <td>{directoryOnly ? "Private" : p.dob}</td>
                         <td>
                           <button
                             disabled={readOnly}
@@ -927,6 +1156,7 @@ export default function Home() {
                   staff={staff.filter((u: Row) => matches(u.name, u.role))}
                   user={user}
                   refresh={refresh}
+                  reviewAccess={requestApproval}
                 />
               )}
               {page === 6 && <Account {...db} />}
@@ -935,11 +1165,22 @@ export default function Home() {
         </main>
         {type && (
           <div className="shade">
-            <form className="dialog" onSubmit={handleSubmit(submit)}>
+            <form
+              className="dialog"
+              role="dialog"
+              aria-labelledby="dialog-title"
+              aria-modal={!!challenge}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") cancelDraft();
+              }}
+              onSubmit={handleSubmit(submit)}
+            >
               <div className="row">
-                <h2>
+                <h2 id="dialog-title">
                   {review
-                    ? "Review details"
+                    ? challenge
+                      ? "Review request"
+                      : "Review details"
                     : type === "Complete"
                       ? "Complete task #" + v.id + "?"
                       : (v.id ? "Edit " : "New ") + type.toLowerCase()}
@@ -948,14 +1189,32 @@ export default function Home() {
                   type="button"
                   aria-label="Ask assistant"
                   className="agent-toggle"
+                  disabled={!!review}
                   onClick={() => A(true)}
                 >
                   <Sparkles />
                 </button>
-                <button type="button" disabled={saving} onClick={() => close()}>
+                <button
+                  type="button"
+                  aria-label="Close dialog"
+                  disabled={saving}
+                  onClick={cancelDraft}
+                >
                   <X />
                 </button>
               </div>
+              {review?.subject && (
+                <div className="subject">{review.subject}</div>
+              )}
+              {type === "Patient" && v.id && (
+                <div className="subject">Patient #{v.id}</div>
+              )}
+              {type === "Appointment" && current && (
+                <div className="subject">
+                  Appointment #{current.id} · {current.day} ·{" "}
+                  {hour(current.slot)} IST · {current.status}
+                </div>
+              )}
               {type === "Complete" && (
                 <p>{tasks.find((t: Row) => t.id === v.id)?.title}</p>
               )}
@@ -1048,26 +1307,49 @@ export default function Home() {
                   </label>
                 </div>
               )}
+              {challenge && (
+                <ApprovalBox
+                  approval={challenge}
+                  phrase={phrase}
+                  onChange={(value) => {
+                    C(null);
+                    setPhrase(value);
+                  }}
+                />
+              )}
               {error && <p role="alert">{error}</p>}
               <div className="row">
                 <button
                   type="button"
                   disabled={saving}
-                  onClick={() => (review ? discard() : close())}
+                  onClick={() =>
+                    review && !direct ? discard() : cancelDraft()
+                  }
                 >
-                  {review ? "Back to edit" : "Cancel"}
+                  {review && !direct ? "Back to edit" : "Cancel"}
                 </button>
-                {!readOnly && (
+                {(!readOnly || type === "ViewPatient") && (
                   <button
                     id="field-review"
-                    className="primary"
+                    className={
+                      challenge?.word === "DELETE"
+                        ? "primary danger"
+                        : "primary"
+                    }
                     disabled={
                       saving ||
+                      !ready ||
                       busy ||
                       (current && current.version !== v.version)
                     }
                   >
-                    {review ? "Confirm and save" : "Review details"}
+                    {direct
+                      ? type === "ViewPatient"
+                        ? "Open record"
+                        : challenge?.title
+                      : review
+                        ? "Confirm and save"
+                        : "Review details"}
                     <ArrowRight />
                   </button>
                 )}
@@ -1077,17 +1359,27 @@ export default function Home() {
         )}
       </section>
       {side && (
-        <aside>
+        <aside inert={!!challenge}>
           <header>
             <Sparkles />
             AI Assistant
             <div className="grow" />
+            {thread.length > 0 && (
+              <button
+                title="New chat"
+                aria-label="New chat"
+                disabled={busy || saving || !!type}
+                onClick={newChat}
+              >
+                <Plus />
+              </button>
+            )}
             <button title="Close assistant" onClick={() => A(false)}>
               <X />
             </button>
           </header>
-          <div className="chat">
-            {!last && !reply ? (
+          <div className={thread.length ? "chat active-chat" : "chat"}>
+            {!thread.length ? (
               <>
                 <div className="orb">
                   {Array.from({ length: 28 }, (_, i) => (
@@ -1106,15 +1398,28 @@ export default function Home() {
                 </div>
                 <h2>How can I help?</h2>
                 <p>
-                  Ask me to fill forms, find patients,
-                  <br /> or manage appointments.
+                  I’m Cleo.{" "}
+                  {readOnly
+                    ? "I can check your schedule, queue and patient history."
+                    : "I can check records, prepare changes and help you manage the day."}
                 </p>
-                {[
-                  "Register a patient",
-                  "Book an appointment",
-                  "Show today's appointments",
-                ].map((t, i) => {
-                  const Icon = [UserPlus, CalendarPlus, CalendarDays][i];
+                {(readOnly
+                  ? [
+                      "Show my patients",
+                      "Show the waiting queue",
+                      "Show today's appointments",
+                    ]
+                  : [
+                      "Register a patient",
+                      "Book an appointment",
+                      "Show today's appointments",
+                    ]
+                ).map((t, i) => {
+                  const Icon = (
+                    readOnly
+                      ? [Users, Activity, CalendarDays]
+                      : [UserPlus, CalendarPlus, CalendarDays]
+                  )[i];
                   return (
                     <button className="suggest" key={t} onClick={() => ask(t)}>
                       <Icon />
@@ -1125,28 +1430,21 @@ export default function Home() {
                 })}
               </>
             ) : (
-              <>
-                {last && <article>{last}</article>}
-                <p aria-live="polite">
-                  {busy ? "Preparing your form…" : reply}
-                </p>
-                <button
-                  onClick={() => {
-                    L("");
-                    H("");
-                  }}
-                >
-                  <Plus />
-                  New chat
-                </button>
-              </>
+              <Conversation
+                thread={thread}
+                busy={busy}
+                ask={!type && !saving ? ask : undefined}
+              />
             )}
           </div>
           {busy && (
             <button
               onClick={() => {
                 stop();
-                H("Stopped. You can continue manually.");
+                updateTurn({
+                  tool: undefined,
+                  reply: "Stopped. You can continue manually.",
+                });
               }}
             >
               Stop agent
@@ -1161,35 +1459,70 @@ export default function Home() {
           >
             <textarea
               aria-label="Ask assistant"
-              placeholder="Ask anything…"
+              disabled={!!review || saving}
+              maxLength={800}
+              placeholder={
+                review ? "Review the request to continue" : "Ask anything…"
+              }
               value={msg}
               onChange={(e) => G(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
+                if (
+                  e.key === "Enter" &&
+                  !e.shiftKey &&
+                  !e.nativeEvent.isComposing
+                ) {
                   e.preventDefault();
                   ask(msg);
                 }
               }}
             />
             <div className="row">
-              <small>
+              <small title={activeModel || "Local commands only"}>
                 <Sparkles />
-                {db.ai ? "OpenAI" : "Local assistant"}
+                {db.ai ? (
+                  <select
+                    className="model"
+                    aria-label="Assistant model"
+                    disabled={busy}
+                    value={activeModel}
+                    onChange={(e) => {
+                      chooseModel(e.target.value);
+                      previousChat.current = undefined;
+                    }}
+                  >
+                    {db.models.map((id: string) => (
+                      <option key={id} value={id}>
+                        NVIDIA · {id.includes("bolt") ? "Bolt" : "Lightning"}
+                      </option>
+                    ))}
+                    <option value="">Local only</option>
+                  </select>
+                ) : (
+                  "Local assistant"
+                )}
               </small>
               <button
                 className="primary"
-                disabled={busy || !!review || !msg.trim()}
+                disabled={busy || saving || !!review || !msg.trim()}
                 aria-label="Send"
               >
                 <ArrowUp />
               </button>
             </div>
+            {activeModel && (
+              <small className="provider-info">
+                NVIDIA may receive chat messages. Use fictional data.
+              </small>
+            )}
           </form>
         </aside>
       )}
       {cursor && (
         <motion.div
-          className="cursor"
+          className={
+            cursor.field === "approval" ? "cursor approval-tip" : "cursor"
+          }
           initial={false}
           animate={{ x: cursor.x, y: cursor.y }}
           transition={{ duration: reduce ? 0 : 0.36, ease: [0.2, 0.8, 0.2, 1] }}
@@ -1202,7 +1535,7 @@ export default function Home() {
               fill="#8264ff"
             />
           </svg>
-          <b>Cleo</b>
+          <b>{cursor.field === "approval" ? "Your turn" : "Cleo"}</b>
         </motion.div>
       )}
     </div>
