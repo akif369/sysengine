@@ -1,80 +1,449 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Check,
   ShieldCheck,
   Sparkles,
   Trash2,
-  LoaderCircle,
   ArrowUpRight,
+  CalendarDays,
+  ChevronRight,
+  ChevronLeft,
+  Circle,
+  UserPlus,
+  ArrowRight,
+  Clock3,
+  CalendarPlus,
 } from "lucide-react";
+import type { Decision } from "./assistant";
+import type { Choice } from "./interaction";
+import type { Registration } from "./registration";
+import type { Schedule } from "./schedule";
 
-export type Turn = {
+export type Turn = Partial<
+  Pick<Decision, "reply" | "suggestions" | "tool" | "schedule" | "options">
+> & {
   question?: string;
-  reply?: string;
-  fallback?: boolean;
-  tool?: string;
-  suggestions?: string[];
+  provider?: string;
+  providerError?: string;
+  details?: string;
+  destination?: Decision["view"];
+  progress?: string;
 };
+type Ask = (text: string, choice?: Choice) => void;
+
+function Waiting({ label }: { label?: string }) {
+  return (
+    <div role="status" className="agent-wait">
+      <span className="pulses" aria-hidden="true">
+        <i />
+        <i />
+        <i />
+      </span>
+      {label || "Thinking…"}
+    </div>
+  );
+}
+
+function Intake({
+  registration,
+  ask,
+}: {
+  registration: Registration;
+  ask: Ask;
+}) {
+  const fields = [
+    ["name", "Full name"],
+    ["phone", "Phone number"],
+    ["dob", "Date of birth"],
+  ];
+  return (
+    <div
+      className="choice-box intake"
+      role="group"
+      aria-label="New patient details"
+    >
+      <div className="choice-heading">
+        <UserPlus />
+        New patient<small>{Object.keys(registration.data).length} of 3</small>
+      </div>
+      {fields.map(([key, label]) => (
+        <div className="intake-field" key={key}>
+          {registration.data[key] ? (
+            <Check aria-label="Received" />
+          ) : (
+            <Circle aria-label="Needed" />
+          )}
+          {label}
+          {registration.data[key] && <small>Received</small>}
+        </div>
+      ))}
+      <div className="option-actions">
+        <button onClick={() => ask("Open form", { kind: "manual" })}>
+          Open form <ArrowUpRight />
+        </button>
+        <button onClick={() => ask("Cancel registration", { kind: "cancel" })}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
+const pageSize = 4;
+function ScheduleCard({ schedule: s, ask }: { schedule: Schedule; ask?: Ask }) {
+  const [tab, setTab] = useState(s.tab);
+  const [page, setPage] = useState(0);
+  const [selected, select] = useState<number>(
+    s.availability.length === 1 ? s.availability[0].id : undefined,
+  );
+  const start = page * pageSize;
+  const open = tab === "open";
+  const total = open ? s.availability.length : s.visits.length;
+  const doc = open && s.availability.find((d) => d.id === selected);
+  function change(next: Schedule["tab"]) {
+    setTab(next);
+    setPage(0);
+    select(s.availability.length === 1 ? s.availability[0].id : undefined);
+  }
+  return (
+    <div
+      className="choice-box schedule-card"
+      role="group"
+      aria-label="Appointment results"
+    >
+      <div className="choice-heading">
+        <CalendarDays />
+        {s.dayLabel}
+        <small>IST · 30 min</small>
+      </div>
+      <div className="result-switch">
+        <button aria-pressed={!open} onClick={() => change("booked")}>
+          Booked <b>{s.visits.length}</b>
+        </button>
+        <button aria-pressed={open} onClick={() => change("open")}>
+          Available <b>{s.openCount}</b>
+        </button>
+      </div>
+      {!open &&
+        s.visits.slice(start, start + pageSize).map((v) => (
+          <div className="visit-result" key={v.id}>
+            <time>{v.slot}</time>
+            <div>
+              {v.patient}
+              <small>
+                Dr. {v.doctor} · #{v.id}
+              </small>
+              <small>{v.status}</small>
+            </div>
+          </div>
+        ))}
+      {!open && total === 0 && (
+        <div className="empty-results">No matching appointments.</div>
+      )}
+      {open && !s.openCount && (
+        <div className="empty-results">No available slots for this date.</div>
+      )}
+      {open && !!s.openCount && !doc && (
+        <>
+          <small>Choose a doctor to see times</small>
+          {s.availability.slice(start, start + pageSize).map((d) => (
+            <button
+              className="doctor-result"
+              key={d.id}
+              disabled={!d.times.length}
+              onClick={() => select(d.id)}
+            >
+              Dr. {d.name}
+              <b>{d.times.length}</b>
+              <ChevronRight />
+            </button>
+          ))}
+        </>
+      )}
+      {doc && !!s.openCount && (
+        <>
+          {s.availability.length > 1 ? (
+            <button className="back-doctors" onClick={() => select(undefined)}>
+              <ChevronLeft />
+              Dr. {doc.name}
+            </button>
+          ) : (
+            <strong>Dr. {doc.name}</strong>
+          )}
+          {ask && s.canBook && <small>Pick a time to start a booking</small>}
+          <div className="time-options">
+            {doc.times.map((slot) =>
+              ask && s.canBook ? (
+                <button
+                  key={slot}
+                  onClick={() =>
+                    ask(
+                      "Book Dr. " + doc.name + " on " + s.day + " at " + slot,
+                      {
+                        kind: "book",
+                        day: s.day,
+                        doctor: doc.id,
+                        slot,
+                        patient: s.patientId,
+                      },
+                    )
+                  }
+                >
+                  {slot}
+                </button>
+              ) : (
+                <time key={slot}>{slot}</time>
+              ),
+            )}
+          </div>
+        </>
+      )}
+      {!doc && total > pageSize && (!open || !!s.openCount) && (
+        <div className="result-pages">
+          <button
+            aria-label="Previous results"
+            disabled={!page}
+            onClick={() => setPage(page - 1)}
+          >
+            <ChevronLeft />
+          </button>
+          {start + 1}–{Math.min(start + pageSize, total)} of {total}
+          <button
+            aria-label="Next results"
+            disabled={start + pageSize >= total}
+            onClick={() => setPage(page + 1)}
+          >
+            <ChevronRight />
+          </button>
+        </div>
+      )}
+      {ask && (
+        <div className="option-actions">
+          <button
+            onClick={() =>
+              ask(
+                s.dayLabel === "Tomorrow"
+                  ? "What about today?"
+                  : "What about tomorrow?",
+                {
+                  kind: "check",
+                  doctor: doc?.id ?? s.doctorId,
+                  patient: s.patientId,
+                  tab,
+                },
+              )
+            }
+          >
+            {s.dayLabel === "Tomorrow" ? "Check today" : "Check tomorrow"}{" "}
+            <ArrowRight />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function Conversation({
   thread,
   busy,
   ask,
+  registration,
 }: {
   thread: Turn[];
   busy: boolean;
-  ask?: (text: string) => void;
+  ask?: Ask;
+  registration?: Registration;
 }) {
   const end = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    end.current?.scrollIntoView({ block: "nearest" });
+    const last = end.current?.previousElementSibling;
+    if (
+      last &&
+      last.clientHeight > (end.current?.closest(".chat")?.clientHeight || 0)
+    )
+      last.scrollIntoView({ block: "start" });
+    else end.current?.scrollIntoView({ block: "nearest" });
   }, [thread, busy]);
   return (
     <div className="transcript" role="log" aria-label="Conversation with Cleo">
-      {thread.map(({ question, reply, tool, fallback }, i) => {
-        const pending = busy && i === thread.length - 1;
-        return (
-          <div key={i} className="turn">
-            {question && <article>{question}</article>}
-            <div className="byline">
-              <Sparkles /> Cleo
-            </div>
-            {fallback && (
-              <small role="status" className="fallback">
-                NVIDIA unavailable · Using local commands
-              </small>
-            )}
-            {(tool || pending) && (
-              <div className="tool-note">
-                {pending ? (
-                  <LoaderCircle className="spin" />
-                ) : tool === "Waiting for approval" ? (
-                  <ShieldCheck />
-                ) : (
-                  <Check />
+      {thread.map(
+        (
+          {
+            question,
+            reply,
+            tool,
+            provider,
+            providerError,
+            details,
+            progress,
+            schedule,
+            suggestions,
+            options,
+            destination,
+          },
+          i,
+        ) => {
+          const current = i === thread.length - 1;
+          const pending = busy && current;
+          const respond = current && !pending ? ask : undefined;
+          return (
+            <div key={i} className="turn">
+              {question && <article>{question}</article>}
+              <div className="byline">
+                <Sparkles /> Cleo{" "}
+                {provider && (
+                  <small className="provider-badge">{provider}</small>
                 )}
-                {tool || "Working…"}
               </div>
-            )}
-            {(reply || !pending) && <p>{reply || "Stopped."}</p>}
-            {ask &&
-              !pending &&
-              i === thread.length - 1 &&
-              thread[i].suggestions?.map((text) => (
-                <button
-                  key={text}
-                  className="next-step"
-                  onClick={() => ask(text)}
-                >
-                  {text}
-                  <ArrowUpRight />
-                </button>
-              ))}
-          </div>
-        );
-      })}
+              {providerError && (
+                <small role="status" className="fallback">
+                  {providerError}
+                </small>
+              )}
+              {pending ? (
+                <Waiting label={progress} />
+              ) : (
+                <>
+                  {tool && (
+                    <div className="tool-note">
+                      {tool === "Waiting for approval" ? (
+                        <ShieldCheck />
+                      ) : (
+                        <Check />
+                      )}
+                      {tool}
+                    </div>
+                  )}
+                  {reply && <p>{reply}</p>}
+                  {details && <div className="result-details">{details}</div>}
+                  {providerError && respond && (
+                    <button
+                      className="next-step"
+                      onClick={() => respond(question)}
+                    >
+                      Retry request <ArrowRight />
+                    </button>
+                  )}
+                  {schedule && (
+                    <ScheduleCard
+                      key={question + schedule.day}
+                      schedule={schedule}
+                      ask={respond}
+                    />
+                  )}
+                  {respond && destination && (
+                    <button
+                      className="next-step"
+                      onClick={() =>
+                        respond("Open " + (schedule ? "schedule" : "results"), {
+                          kind: "view",
+                          view: destination,
+                        })
+                      }
+                    >
+                      Open {schedule ? "schedule" : "results"}
+                      <ArrowUpRight />
+                    </button>
+                  )}
+                  {respond && options?.length > 0 && (
+                    <div
+                      className="choice-box picker"
+                      role="group"
+                      aria-label="Choose an option"
+                    >
+                      {options.map((option) => (
+                        <button
+                          key={option.command}
+                          onClick={() =>
+                            respond(option.command, {
+                              kind: "select",
+                              decision: option.decision,
+                            })
+                          }
+                        >
+                          {option.label}
+                          <ChevronRight />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {respond && !registration && suggestions?.length > 0 && (
+                    <div
+                      className="choice-box picker"
+                      role="group"
+                      aria-label="Suggested actions"
+                    >
+                      {suggestions.map((text, index) => {
+                        const Icon =
+                          [CalendarDays, Clock3, UserPlus][index] ||
+                          CalendarPlus;
+                        return (
+                          <button key={text} onClick={() => respond(text)}>
+                            <Icon />
+                            {text}
+                            <ChevronRight />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {respond && registration && (
+                    <Intake registration={registration} ask={respond} />
+                  )}
+                </>
+              )}
+            </div>
+          );
+        },
+      )}
       <div ref={end} />
     </div>
+  );
+}
+
+export function DraftChoice({
+  fields,
+  decide,
+}: {
+  fields: string[];
+  decide: (replace: boolean) => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const node = dialog.current;
+    node.showModal();
+    return () => node.close();
+  }, []);
+  return (
+    <dialog
+      className="draft-choice"
+      ref={dialog}
+      aria-labelledby="draft-choice-title"
+      aria-describedby="draft-choice-body"
+      onCancel={(e) => {
+        e.preventDefault();
+        decide(false);
+      }}
+    >
+      <div className="choice-heading">
+        <Sparkles />
+        Cleo
+      </div>
+      <h2 id="draft-choice-title">Replace draft details?</h2>
+      <p id="draft-choice-body">
+        Use your latest message to update the{" "}
+        {new Intl.ListFormat("en").format(
+          fields.map((field) => field.toLowerCase()),
+        )}
+        ? You’ll still review the form before saving.
+      </p>
+      <div className="option-actions">
+        <button onClick={() => decide(false)}>Keep draft</button>
+        <button className="primary" onClick={() => decide(true)}>
+          Use new details
+        </button>
+      </div>
+    </dialog>
   );
 }
 

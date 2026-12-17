@@ -84,14 +84,26 @@ export function Login({ refresh }: { refresh: () => Promise<void> }) {
   );
 }
 
-export function Staff({ staff, user, refresh, reviewAccess }: Row) {
+export function Staff({ staff, user, refresh, reviewAccess, draft }: Row) {
   const [create, setCreate] = useState(false),
     [role, setRole] = useState("Receptionist"),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
-  async function save(form: Row) {
-    if (!confirm("Create " + form.role + " account for " + form.name + "?"))
+  const [prefill, setPrefill] = useState<Row>();
+  useEffect(() => {
+    if (!draft || user.role !== "Admin") return;
+    if (create) {
+      setError(
+        "An account draft is already open. Finish or cancel it before starting another.",
+      );
       return;
+    }
+    setRole(draft.role || "Receptionist");
+    setPrefill(draft);
+    setCreate(true);
+    setError("");
+  }, [draft]);
+  async function save(form: Row) {
     setBusy(true);
     setError("");
     try {
@@ -111,6 +123,8 @@ export function Staff({ staff, user, refresh, reviewAccess }: Row) {
           <button
             className="primary"
             onClick={() => {
+              setPrefill(undefined);
+              setRole("Receptionist");
               setCreate(!create);
               setError("");
             }}
@@ -133,6 +147,7 @@ export function Staff({ staff, user, refresh, reviewAccess }: Row) {
                 Staff name
                 <input
                   name="name"
+                  defaultValue={prefill?.name}
                   maxLength={100}
                   required
                   autoComplete="off"
@@ -153,7 +168,12 @@ export function Staff({ staff, user, refresh, reviewAccess }: Row) {
               {role === "Doctor" && (
                 <label>
                   Department
-                  <input name="department" maxLength={100} required />
+                  <input
+                    name="department"
+                    defaultValue={prefill?.department}
+                    maxLength={100}
+                    required
+                  />
                 </label>
               )}
               <label>
@@ -166,6 +186,15 @@ export function Staff({ staff, user, refresh, reviewAccess }: Row) {
                   minLength={15}
                   maxLength={128}
                   autoComplete="new-password"
+                />
+              </label>
+              <label>
+                Type CONFIRM to create this account
+                <input
+                  name="phrase"
+                  autoComplete="off"
+                  required
+                  pattern="[Cc][Oo][Nn][Ff][Ii][Rr][Mm]"
                 />
               </label>
               <button className="primary" disabled={busy}>

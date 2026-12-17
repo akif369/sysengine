@@ -45,8 +45,14 @@ await doctor("review", {}, 403);
 await desk("staff", {}, 403);
 const name = "Test " + Date.now(),
   password = crypto.randomUUID();
+await admin(
+  "staff",
+  { action: "create", name, role: "Receptionist", password },
+  400,
+);
 await admin("staff", {
   action: "create",
+  phrase: "CONFIRM",
   name,
   role: "Receptionist",
   password,

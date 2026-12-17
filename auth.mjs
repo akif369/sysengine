@@ -81,6 +81,11 @@ export async function changePassword(user, body, reply) {
 }
 export async function manageStaff(user, body) {
   if (user.role !== "Admin") reject("Administrator access required", 403);
+  if (
+    typeof body.phrase !== "string" ||
+    body.phrase.trim().toUpperCase() !== "CONFIRM"
+  )
+    reject("Type CONFIRM to create the account.");
   const { name, role, department, password } = z
     .object({
       action: z.literal("create"),

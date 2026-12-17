@@ -138,7 +138,8 @@ try {
     page.getByRole("button", { name, exact: true }).first().click();
   const last = () => page.locator(".turn p").last().innerText();
   await ask("hi");
-  assert.match(await last(), /Hi Dev!.*Cleo.*appointment/);
+  assert.match(await last(), /Hi Dev!.*Cleo/);
+  assert.equal(await page.locator(".turn .tool-note").count(), 0);
   await page.screenshot({ path: "assistant-greeting.png" });
   await ask("How many appointments today?");
   const today = initial.appointments.filter(
@@ -156,6 +157,11 @@ try {
   assert.ok((await last()).includes("Waiting"));
   await ask("Find patients named Priya");
   assert.match(await last(), /Priya Sharma/);
+  await click("Open results");
+  // Navigation renders the directory before the cursor finishes typing the filter.
+  await page.locator(".stop-agent").waitFor({ state: "hidden" });
+  assert.equal(await page.getByLabel("Search Patients").inputValue(), "Priya");
+  await page.getByText("Private", { exact: true }).first().waitFor();
   assert.equal(await page.getByText("Private", { exact: true }).count(), 2);
   await ask("Show her phone");
   const input = page.locator("#approval-phrase");

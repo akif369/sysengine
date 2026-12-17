@@ -40,6 +40,7 @@ assert.equal(
   (
     await post("staff", {
       action: "create",
+      phrase: "CONFIRM",
       name: "Test Doctor",
       role: "Doctor",
       department: "Test department",

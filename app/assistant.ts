@@ -1,12 +1,13 @@
 import { parse } from "./agent";
 import type { Row } from "./client";
-import { queueActions, reserved, statuses, transitions } from "./workflow.mjs";
+import {
+  queueActions,
+  statuses,
+  transitions,
+  toolIssues,
+} from "./workflow.mjs";
+import { scheduleFor, type Schedule } from "./schedule";
 
-export const slots = Array.from(
-  { length: 16 },
-  (_, i) =>
-    String(9 + Math.floor(i / 2)).padStart(2, "0") + (i % 2 ? ":30" : ":00"),
-);
 export type Topic = {
   topic?: string;
   patient?: number;
@@ -16,8 +17,13 @@ export type Topic = {
 };
 export type Decision = {
   reply: string;
+  issue?: keyof typeof toolIssues;
+  stats?: { count?: number; booked?: number; waiting?: number };
+  account?: { name?: string; role?: string; department?: string };
   tool?: string;
   suggestions?: string[];
+  schedule?: Schedule;
+  options?: { label: string; command: string; decision: Row }[];
   view?: {
     page: number;
     day?: string;
@@ -42,7 +48,9 @@ const visitChanges: [RegExp, string][] = [
   [/\b(complete|finish|completed|end visit)\b/i, "Completed"],
 ];
 const follow = /\b(follow[ -]?ups?|tasks?)\b/i;
-const visit = /\b(appointments?|bookings?|visits?|schedule)\b/i;
+const visit = /\b(appoint(?:ments?)?|appts?|bookings?|visits?|schedule)\b/i;
+export const navigate =
+  /(?:^|\b(?:please|you|then|and|to)\s+)(?:open|navigate to|go to|take me to|switch to|bring up|launch)\b/i;
 const continuation =
   /^(?:and |how about |what about |for |on )?(?:today|tomorrow|yesterday|\d{4}-\d\d-\d\d)[?.! ]*$/i;
 const writes = [
@@ -58,8 +66,7 @@ const writes = [
   "Access",
 ];
 
-// High-impact commands are recognized directly. A model cannot invent a delete,
-// a staff access change, a record number or a confirmation.
+// Command grammar for the explicitly local assistant and local option buttons.
 export function localIntent(text: string, context: Topic, form = ""): string {
   if (secretPattern.test(text)) return "Secret";
   if (
@@ -78,6 +85,14 @@ export function localIntent(text: string, context: Topic, form = ""): string {
   if (/^(confirm|delete|yes|approve|save|submit)[! .]*$/i.test(text))
     return "Approval";
   if (/\b(don't|do not|never|without)\b/i.test(text)) return "Hold";
+  if (
+    /\b(patient|registration)\b/i.test(text) &&
+    /^(?:how (?:do|can|to)|what (?:details|information|fields)|can i)\b/i.test(
+      text,
+    ) &&
+    /\b(add|register|create|registration|new)\b/i.test(text)
+  )
+    return "PatientGuide";
   if (
     /^(how (?:do|can|should|to|would)|can i|what happens|what is (?:a|an|the difference)|is it possible|explain)\b/i.test(
       text,
@@ -101,6 +116,11 @@ export function localIntent(text: string, context: Topic, form = ""): string {
   }
   if (/\b(enable|disable|deactivate|reactivate)\b/i.test(text)) return "Access";
   if (form) return "";
+  if (
+    context.topic === "Availability" &&
+    /^(?:(?:and|what about|for) )?(?:dr\.?|doctor)\s+/i.test(text)
+  )
+    return "Availability";
   if (continuation.test(text) && context.topic) return context.topic;
   if (/\bnew patients\b/i.test(text)) return "Patients";
   if (
@@ -134,6 +154,14 @@ export function localIntent(text: string, context: Topic, form = ""): string {
     /\b(phone|name|mobile|patient|dob|birth|number|contact)\b/i.test(text)
   )
     return "EditPatient";
+  if (
+    (/\b(?:available|avaible|avail(?:able|ible)?|avaliable|free|vacant|openings?|remaining|left)\b/i.test(
+      text,
+    ) ||
+      (!navigate.test(text) && /\bopen\b/i.test(text))) &&
+    (visit.test(text) || /\b(?:times?|slots?|doctors?|dr)\b/i.test(text))
+  )
+    return "Availability";
   if (
     /\b(book|schedule (?:an? |the )?(?:visit|appointment|with|for)|new appointment|add (?:an )?appointment)\b/i.test(
       text,
@@ -192,6 +220,13 @@ const recordNumbers = (text: string) =>
     (m) => Number(m[1]),
   );
 
+export function blocked(
+  issue: keyof typeof toolIssues,
+  details = "",
+): Decision {
+  return { issue, reply: toolIssues[issue] + details };
+}
+
 export function decide(
   text: string,
   db: Row,
@@ -221,25 +256,27 @@ export function decide(
   if (intent === "Greeting")
     return {
       reply:
-        model.intent === "Chat" && model.reply
-          ? model.reply + "\n\n" + overview
-          : "Hi " +
-            user.name.split(" ")[0] +
-            "! I’m Cleo, your SysEngine assistant. " +
-            overview +
-            "\n\n" +
-            (doctor
-              ? "Would you like to see your schedule or find a patient?"
-              : "Would you like to see the queue, book a visit or check follow-ups?"),
-      tool: "Checked today’s schedule",
+        "Hi " +
+        user.name.split(" ")[0] +
+        "! I’m Cleo, your SysEngine assistant. How can I help today?",
       suggestions: doctor
         ? ["Show my appointments", "Show the waiting queue"]
         : [
-            "Show the waiting queue",
-            "Book an appointment",
-            "Show overdue follow-ups",
+            "Show today's appointments",
+            "Check available slots",
+            "Add a new patient",
           ],
     };
+  if (intent === "PatientGuide")
+    return doctor
+      ? answer(
+          "Your account is read-only. A front desk team member can register patients.",
+        )
+      : {
+          reply:
+            "I need a full name, phone number and date of birth. You can send them together or one at a time. I’ll prepare an editable form and wait for you to review it.",
+          suggestions: ["Add a new patient"],
+        };
   if (intent === "Help")
     return answer(
       doctor
@@ -273,6 +310,8 @@ export function decide(
       "I can’t delete accounts or audit history. Administrators can disable a specific staff account.",
     );
   if (intent === "Chat" && model.reply) return answer(model.reply);
+  if (form && model.intent && model.intent !== form)
+    return blocked("draftOpen");
   if (form && local)
     return answer(
       "Finish or cancel your open draft first. I’ve kept your entries.",
@@ -281,16 +320,28 @@ export function decide(
     doctor &&
     (writes.includes(intent) || ["Tasks", "Staff"].includes(intent))
   )
-    return answer(
-      "Your doctor account is read-only. I can check your patients, visits and queue.",
-    );
+    return blocked("readOnly");
   if (!admin && ["Audit", "Access", "DeletePatient"].includes(intent))
-    return answer("Only an administrator can do that. Nothing has changed.");
+    return blocked("adminOnly");
+  if (intent === "CreateStaff") {
+    if (!admin) return blocked("adminOnly");
+    return {
+      reply: "",
+      account: {
+        name: model.staffName,
+        role: model.role,
+        department: model.department,
+      },
+      view: { page: 5 },
+      tool: "Opened staff form",
+    };
+  }
   if (intent === "Overview")
     return {
+      stats: { booked: todayRows.length, waiting },
       reply: overview,
       view: { page: 0 },
-      tool: "Opened dashboard",
+      tool: "Checked dashboard",
       context: { topic: "Overview" },
     };
   if (intent === "Audit" || (admin && intent === "Settings"))
@@ -307,9 +358,7 @@ export function decide(
 
   const numbers = recordNumbers(text);
   if (numbers.length > 1 && writes.includes(intent))
-    return answer(
-      "Specify a single record number so I can prepare the right change.",
-    );
+    return blocked("oneRecordRequired");
   const [id] = numbers;
   const reference =
     /\b(her|his|him|their|them|that patient|this patient|this visit|it)\b/i.test(
@@ -329,13 +378,17 @@ export function decide(
         ? patients.filter((p: Row) => p.id === prior.patient)
         : [];
   const person = people.length === 1 ? people[0] : undefined;
-  const ambiguity = () =>
-    answer(
-      people.length > 1
-        ? "Several patients match. Specify one patient number." +
-            list(people, (p) => p.name + " · #" + p.id)
-        : "Which patient do you mean? Use a full name or patient # followed by the number.",
-    );
+  const ambiguity = (): Decision =>
+    people.length > 1 && !patientId && !id
+      ? {
+          reply: "Several patients match. Which patient do you mean?",
+          options: people.map((p: Row) => ({
+            label: p.name + " · #" + p.id,
+            command: text + " · patient #" + p.id,
+            decision: { ...model, intent },
+          })),
+        }
+      : blocked("patientRequired");
   if (people.length > 1 && !["Patients", "Patient"].includes(intent))
     return ambiguity();
   if (patientId && !person && intent !== "Patients") return ambiguity();
@@ -345,10 +398,21 @@ export function decide(
   };
   const day =
     date ||
+    (intent === "Availability" &&
+    prior.topic === "Availability" &&
+    /^(?:(?:and|what about|for) )?(?:dr\.?|doctor)\s+/i.test(text)
+      ? prior.day
+      : undefined) ||
     (intent === "Appointments" && !patientId && id
       ? appointments.find((a: Row) => a.id === id)?.day
       : undefined) ||
     today;
+  if (
+    date &&
+    (!Number.isFinite(Date.parse(date)) ||
+      new Date(date).toISOString().slice(0, 10) !== date)
+  )
+    return blocked("invalidDate");
   const requestedDoc =
     model.doctorName?.replace(/^dr\.?\s+/i, "") ||
     text.match(
@@ -382,10 +446,6 @@ export function decide(
     a.status;
 
   if (form || ["Patient", "Appointment", "Follow-up"].includes(intent)) {
-    if (form && model.intent && ![form, "Unknown"].includes(model.intent))
-      return answer(
-        "I’ve kept the current draft. Finish or cancel it before switching tasks.",
-      );
     const type = form || intent;
     const { data, next }: { data: Row; next: Row } = parse(
       text,
@@ -475,6 +535,7 @@ export function decide(
       list(records, (p) => p.name + " · #" + p.id);
     return {
       reply,
+      stats: { count: records.length },
       view: {
         page: 1,
         search,
@@ -488,21 +549,17 @@ export function decide(
     };
   }
   if (intent === "Access") {
-    if (/\bpatient\b/i.test(text))
-      return answer("Access changes apply to staff accounts only.");
+    if (/\bpatient\b/i.test(text)) return blocked("staffOnly");
     const accounts = staff.filter((u: Row) =>
       id ? u.id === id : mentioned(text, u.name),
     );
-    if (accounts.length !== 1)
-      return answer(
-        "Specify a single staff name or staff # followed by the account number.",
-      );
+    if (accounts.length !== 1) return blocked("accountRequired");
     const account = accounts[0];
-    const active = /\b(enable|reactivate)\b/i.test(text);
+    if (model.intent === "Access" && typeof model.active !== "boolean")
+      return blocked("accessRequired");
+    const active = model.active ?? /\b(enable|reactivate)\b/i.test(text);
     if (account.active === active)
-      return answer(
-        "This account is already " + (active ? "active." : "disabled."),
-      );
+      return blocked(active ? "alreadyActive" : "alreadyDisabled");
     return {
       reply: "Review this account change.",
       review: {
@@ -514,10 +571,14 @@ export function decide(
   if (intent === "Staff" || intent === "Doctors") {
     const directory = intent === "Doctors" ? doctors : staff;
     const search =
+      model.query ||
       directory.find((u: Row) => mentioned(text, u.name))?.name ||
       doctors.find((d: Row) => mentioned(text, d.department))?.department ||
-      model.query ||
-      (intent === "Doctors" ? requestedDoc : "") ||
+      (intent === "Doctors"
+        ? model.intent
+          ? model.doctorName
+          : requestedDoc
+        : "") ||
       "";
     const records = directory.filter((u: Row) =>
       (u.name + " " + (u.department || u.role))
@@ -541,6 +602,7 @@ export function decide(
             (r.active ? "" : " · Disabled"),
         ),
       view: { page: intent === "Doctors" ? 3 : 5, search },
+      stats: { count: records.length },
       tool: "Checked " + intent.toLowerCase(),
       context: { topic: intent },
     };
@@ -583,6 +645,7 @@ export function decide(
             t.owner,
         ),
       view: { page: 4, search: person?.name, scope },
+      stats: { count: records.length },
       tool: "Checked follow-ups",
       context: { topic: "Tasks", patient: person?.id },
     };
@@ -597,12 +660,12 @@ export function decide(
         (intent === "DeleteTask" || !t.done),
     );
     if (matches.length !== 1)
-      return answer(
-        "Specify one follow-up number, for example task #12." +
-          list(
-            matches,
-            (t) => "#" + t.id + " · " + patientName(t.patient) + " · " + t.day,
-          ),
+      return blocked(
+        "taskRequired",
+        list(
+          matches,
+          (t) => "#" + t.id + " · " + patientName(t.patient) + " · " + t.day,
+        ),
       );
     const task = matches[0];
     if (intent === "Complete")
@@ -616,82 +679,78 @@ export function decide(
     };
   }
 
-  if (intent === "Availability") {
-    if (doctor && docId !== user.doctor_id)
-      return answer(
-        "I can only check your own availability. Use your name to see open times.",
+  if (["Queue", "Appointments", "Availability"].includes(intent)) {
+    const availability = intent === "Availability";
+    if (requestedDoc && !docId) {
+      const choices = (docs.length ? docs : doctors).filter(
+        (d: Row) => d.active && (!doctor || d.id === user.doctor_id),
       );
-    const d = doctors.find((d: Row) => d.active && d.id === docId);
-    if (!d)
-      return answer(
-        "Which doctor should I check? Include the doctor’s full name and the date.",
-      );
-    const open = slots.filter(
-      (s) =>
-        (day > today || (day === today && s >= db.time)) &&
-        !appointments.some(
-          (a: Row) =>
-            a.day === day &&
-            a.slot === s &&
-            reserved(a.status) &&
-            (a.doctor === docId || a.patient === person?.id),
-        ),
-    );
-    return {
-      reply:
-        "Dr. " +
-        d.name +
-        " has " +
-        count(open.length, "open slot") +
-        " on " +
-        day +
-        "." +
-        (open.length ? "\n" + open.join(", ") + " IST" : ""),
-      tool: "Checked availability",
-      view: { page: 2, day, search: d.name },
-      context: {
-        topic: "Availability",
-        doctor: docId,
-        day,
-        patient: person?.id,
-      },
-    };
-  }
-  if (intent === "Queue" || intent === "Appointments") {
-    if (requestedDoc && !docId)
-      return answer("I couldn’t match one doctor. Please use the full name.");
+      return {
+        reply: "Which doctor should I check?",
+        options: choices.map((d: Row) => ({
+          label: "Dr. " + d.name,
+          decision: {
+            intent: availability ? "Availability" : "Appointments",
+            doctorName: d.name,
+            day,
+          },
+          command:
+            (availability
+              ? "Show available slots for "
+              : "Show appointments for ") +
+            "Dr. " +
+            d.name +
+            " on " +
+            day,
+        })),
+      };
+    }
+    if (doctor && docId && docId !== user.doctor_id)
+      return blocked("ownScheduleOnly");
     const status =
       statuses.find((s: string) => mentioned(text, s)) ||
       (/checked in/i.test(text) ? "Waiting" : model.status);
     const queue = intent === "Queue" && day === today;
-    const records = appointments.filter(
-      (a: Row) =>
-        a.day === day &&
-        (!id || patientId || a.id === id) &&
-        (!docId || a.doctor === docId) &&
-        (!person || a.patient === person.id) &&
-        (status
-          ? a.status === status
-          : queue
-            ? !!queueActions[a.status]
-            : a.status !== "Cancelled"),
+    const schedule = scheduleFor(
+      db,
+      day,
+      docId,
+      person?.id,
+      status,
+      patientId ? undefined : id,
     );
+    if (queue && !status)
+      schedule.visits = schedule.visits.filter((a) => !!queueActions[a.status]);
+    const records = schedule.visits;
+    const who = docId ? " for Dr. " + docName(docId) : "";
+    const subject = person ? " for " + person.name : "";
+    const when = " on " + day + ".";
+    const dayResults =
+      count(records.length, "visit") +
+      (status ? " marked “" + status + "”" : queue ? " in the queue" : "") +
+      who +
+      subject +
+      when;
+    if (availability) schedule.tab = "open";
     return {
-      reply:
-        "I found " +
-        count(records.length, "visit") +
-        (status ? " marked “" + status + "”" : queue ? " in the queue" : "") +
-        " on " +
-        day +
-        "." +
-        list(records, visitLine),
+      reply: availability
+        ? (docId ? "Dr. " + docName(docId) + " has " : "I found ") +
+          count(schedule.openCount, "open slot") +
+          subject +
+          when
+        : "I found " + dayResults,
+      schedule,
       view: {
         page: queue ? 7 : 2,
         day,
         queue: status || "All",
         search: person?.name || docName(docId) || (!queue ? status : ""),
       },
-      tool: queue ? "Checked the visit queue" : "Checked appointments",
+      tool: availability
+        ? "Checked availability"
+        : queue
+          ? "Checked the visit queue"
+          : "Checked appointments",
       context: {
         topic: intent,
         day,
@@ -707,12 +766,9 @@ export function decide(
       ? "Scheduled"
       : visitChanges.find(([pattern]) => pattern.test(text))?.[1] ||
         model.status;
-    if (!status) return answer("Which status should I set for this visit?");
+    if (!status) return blocked("statusRequired");
     const number = id && !patientId ? id : reference ? prior.visit : undefined;
-    if (!number && !person)
-      return answer(
-        "Which visit should I change? Include an appointment number like #12 or a patient’s full name.",
-      );
+    if (!number && !person) return blocked("visitRequired");
     const records = appointments.filter(
       (a: Row) =>
         (!number || a.id === number) &&
@@ -723,18 +779,20 @@ export function decide(
             (!date || a.day === date) &&
             (["Cancelled", "No show"].includes(status) || a.day === today)),
     );
-    if (records.length !== 1)
-      return answer(
-        records.length
-          ? "Several visits match. Specify the appointment number." +
-              list(records, (a) => a.day + " · " + visitLine(a))
-          : "I couldn’t find an eligible appointment. Check its number, date and current status.",
-      );
+    if (!records.length) return blocked("noEligibleVisit");
+    if (records.length > 1)
+      return {
+        reply: "Several visits match. Which one do you mean?",
+        options: records.map((a: Row) => ({
+          label: a.day + " · " + visitLine(a),
+          command: text + " · appointment #" + a.id,
+          decision: { ...model, intent, status },
+        })),
+      };
     const row = records[0];
     const data: Row = { status };
     if (moving) {
-      if (requestedDoc && !docId)
-        return answer("Please specify one doctor by full name.");
+      if (requestedDoc && !docId) return blocked("doctorRequired");
       Object.assign(data, { day: date, slot, doctor: docId });
     }
     return {

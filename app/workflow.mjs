@@ -14,3 +14,119 @@ export const queueActions = {
 };
 export const reserved = (status) =>
   status !== "Cancelled" && status !== "No show";
+
+// Only these validation outcomes can be summarized by the hosted assistant.
+export const toolIssues = {
+  draftOpen: "Finish or cancel the open draft before switching tasks.",
+  readOnly:
+    "Your doctor account is read-only. I can check your patients, visits and queue.",
+  adminOnly: "Only an administrator can do that. Nothing has changed.",
+  oneRecordRequired:
+    "Specify a single record number so I can prepare the right change.",
+  patientRequired:
+    "Which patient do you mean? Use a full name or patient # followed by the number.",
+  invalidDate:
+    "That date isn’t valid. Please enter a date in YYYY-MM-DD format.",
+  staffOnly: "Access changes apply to staff accounts only.",
+  accountRequired:
+    "Specify a single staff name or staff # followed by the account number.",
+  accessRequired: "Specify whether to enable or disable this account.",
+  alreadyActive: "This account is already active.",
+  alreadyDisabled: "This account is already disabled.",
+  taskRequired: "Specify one follow-up number, for example task #12.",
+  ownScheduleOnly: "I can only check your own schedule.",
+  statusRequired: "Which status should I set for this visit?",
+  visitRequired:
+    "Which visit should I change? Include an appointment number like #12 or a patient’s full name.",
+  noEligibleVisit:
+    "I couldn’t find an eligible appointment. Check its number, date and current status.",
+  doctorRequired: "Please specify one doctor by full name.",
+  registrationOpen:
+    "There’s a registration in progress. Finish it or cancel it before starting another patient.",
+  noRegistration: "There is no registration in progress.",
+};
+
+// The model can name a control, never provide a selector or a click script.
+// Page numbers correspond to the workspace navigation in page.tsx.
+export const guideTargets = {
+  Dashboard: [
+    0,
+    ".stats",
+    "Today's appointment, new patient and waiting counts",
+  ],
+  Patients: [
+    1,
+    ".tools h3",
+    "Patient directory with private contact fields hidden",
+  ],
+  PatientSearch: [1, ".search", "Find patients by name, number or phone"],
+  AddPatient: [
+    1,
+    ".heading .primary",
+    "Start registration with name, phone and date of birth",
+    "write",
+  ],
+  Appointments: [2, ".date", "Change the date of the visit schedule"],
+  AppointmentSearch: [
+    2,
+    ".search",
+    "Filter visits by patient, doctor or status",
+  ],
+  NewAppointment: [
+    2,
+    ".heading .primary",
+    "Start a booking for a patient, doctor, date and time",
+    "write",
+  ],
+  Queue: [7, ".tabs", "Filter today's visits by status"],
+  QueueSearch: [
+    7,
+    ".search",
+    "Find today's visits by patient, doctor or status",
+  ],
+  Doctors: [3, ".tools h3", "See doctor names, departments and working hours"],
+  DoctorSearch: [3, ".search", "Search doctors by name or department"],
+  Tasks: [
+    4,
+    ".tabs",
+    "Filter follow-ups by due date, owner or completion",
+    "write",
+  ],
+  TaskSearch: [
+    4,
+    ".search",
+    "Find follow-ups by patient, task or owner",
+    "write",
+  ],
+  AddTask: [
+    4,
+    ".heading .primary",
+    "Assign a follow-up with a due date",
+    "write",
+  ],
+  Staff: [5, ".tools h3", "View staff roles and account status", "write"],
+  StaffSearch: [5, ".search", "Find staff by name or role", "write"],
+  AddStaff: [
+    5,
+    ".staff-tools > button",
+    "Open the staff account form",
+    "admin",
+  ],
+  Assistant: [
+    -1,
+    'button[title="Toggle assistant"]',
+    "Toggle the assistant panel from the workspace header",
+  ],
+  Refresh: [-1, 'button[title="Refresh records"]', "Reload workspace records"],
+};
+
+export function controlsFor(role) {
+  return Object.keys(guideTargets).filter((key) => {
+    const scope = guideTargets[key][3];
+    return (
+      !scope ||
+      role === "Admin" ||
+      (scope === "write" && role === "Receptionist")
+    );
+  });
+}

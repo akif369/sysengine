@@ -23,7 +23,8 @@ export function parse(
   const text = message.trim(),
     lower = text.toLowerCase();
   const booking =
-    extra.bookAfter === true || /book|schedule|appointment|visit/i.test(text);
+    extra.bookAfter === true ||
+    (!extra.intent && /book|schedule|appointment|visit/i.test(text));
   const type =
     current ||
     (["Patient", "Appointment", "Follow-up"].includes(extra.intent) &&

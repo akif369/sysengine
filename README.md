@@ -17,7 +17,15 @@ Administrators can create and disable accounts under Staff. A doctor account als
 
 ## Working with Cleo
 
-Open **AI Assistant** and say “hi” for a greeting, today’s schedule totals and shortcuts. Try these requests with fictional demo records. Substitute real record numbers from your demo.
+Open **AI Assistant** and say “hi” for a conversational greeting. Questions stay in chat. “Open appointments” takes you to the schedule, and “Open appointments and tell me how many are booked today” does both.
+
+With either NVIDIA model, try “Open Doctors and type hello”, “Show me your cursor” or “Walk me through the application”. The model chooses a search field or a sequence of controls available to your role and writes each tooltip. The hand moves between actual controls. Use **Next**, **Back** and **Finish** at your own pace. Press **Escape**, click **Stop agent** or interact with the workspace to take over. Search changes the visible filter. Walkthrough steps can navigate and highlight controls without submitting forms or opening patient histories. Reduced motion skips the movement and types the whole filter at once.
+
+Ask “How many appointments are available tomorrow?” to compare **Booked** and **Available** in chat. Availability counts future half-hour slots per active doctor in hospital time. Two doctors free at the same time count as two slots. Select a doctor and time to start a draft. Cleo rechecks the slot first. A draft does not reserve a slot.
+
+“Add a new patient” starts an in-chat checklist. Supply the full name, phone number and birth date together or across messages. Use YYYY-MM-DD for dates. Cleo asks only for missing details before filling the editable form. **Open form** lets you finish manually. **Cancel** discards the partial registration. Use **Keep draft** or **Use new details** when a chat instruction would replace an existing form field.
+
+Try these requests with fictional demo records. Substitute record numbers from your demo.
 
 - “How many appointments are there today?” then “What about tomorrow?”
 - “Find patients named Priya” then “Show her history”
@@ -27,13 +35,13 @@ Open **AI Assistant** and say “hi” for a greeting, today’s schedule totals
 - “Update patient #17 phone to 0001112299”
 - “Reschedule appointment #8 to tomorrow at 4 pm” or “Cancel appointment #8”
 - “Create a follow-up to call back for Priya Sharma tomorrow”, “Show overdue follow-ups”, “Complete task #1” or “Delete follow-up #1”
-- Administrators can also ask “Open recent activity”, “Disable staff #4” or “Delete patient #17”.
+- Administrators can also ask “Create a receptionist account for Ana Demo”, “Open recent activity”, “Disable staff #4” or “Delete patient #17”.
 
 Cleo uses the signed-in workspace. Doctors retain their existing restricted view. Record matching, counts, slot checks and status transitions use the CRM’s data. The thread keeps up to 20 exchanges in page memory. **New chat** clears it. **Stop agent** interrupts a request or form fill. You can edit the draft yourself. The on-screen pointer shows the field Cleo is filling. It never types an approval.
 
 Review each write separately, including a registration and its linked booking. Use **CONFIRM** to open confidential patient history or admin activity through Cleo, register or edit a patient, move or cancel a booking, record a no-show or change staff access. Use **DELETE** to remove a follow-up or an unlinked patient. The keyword goes in the review box. Chat messages cannot authorize actions. Each server review binds the session, operation and validated values for five minutes. The API checks the keyword, permissions and current records at confirmation. Retrying a successful request returns the original receipt. Changes and audit events commit together.
 
-Patient deletion is admin-only and blocked for patients with appointments or remaining follow-ups. Deleted patients and follow-ups are hidden with a deletion timestamp. There is no permanent erase or restore command. Removing a visit means cancelling it and retaining history. Staff creation and passwords stay in the manual forms. Times use Asia/Kolkata and half-hour slots from 9 am to 5 pm.
+Patient deletion is admin-only and blocked for patients with appointments or remaining follow-ups. Deleted patients and follow-ups are hidden with a deletion timestamp. There is no permanent erase or restore command. Removing a visit means cancelling it and retaining history. For staff creation, administrators can have Cleo open a prefilled account form. Check the name, role and department, enter the initial password in the form and type **CONFIRM** there. This form submits directly to the staff endpoint, which checks the administrator role and confirmation. Times use Asia/Kolkata and half-hour slots from 9 am to 5 pm.
 
 The typed prompt for viewing private information is an assistant safeguard. The regular authenticated workspace still loads the fields each role can see and manual access works as before. The Assisted source on audit entries is a client label. The API decides when confirmation is required independently of that label.
 
@@ -43,11 +51,11 @@ The model picker below the message box offers **NVIDIA · Lightning** (default),
 
 The demo API reads `NVIDIA_API_KEY` from `~/.config/sysengine/nvidia.env` in the host user's home directory. Keep the file outside the repository and restrict access to your account. Set `NVIDIA_ENV_FILE` to override this location. After changing the key, run `docker compose up -d --no-deps --force-recreate api` and refresh the browser. Treat Docker environment and configuration dumps as sensitive.
 
-Only use fictional information with the hosted models. When enabled, NVIDIA may receive typed messages, the current date, form type, a topic label and the previous conversational question and answer for a follow-up. The app does not attach database rows, form contents, tool results, or approval inputs. Text you type can itself contain private information. Keep secrets and real patient information out of chat. Choose **Local only** to keep all requests within the CRM.
+With either NVIDIA model selected, each ordinary message goes to the model first. It can answer directly, choose a lookup in chat, navigate, do both, or propose a change. The app checks the request against the signed-in workspace. For a lookup or draft, the model receives a limited result and writes the reply. The app displays matching records, options, validation messages and receipts separately. The model has no SQL, arbitrary browser scripting, credential or approval tools.
 
-The server validates structured provider responses. Cleo can respond conversationally or select a supported tool. Many direct requests, including deletions and staff access changes, are handled locally. Models have no SQL, browser scripting, confirmation or credential tools.
+**Use fictional data only with hosted models.** NVIDIA receives typed text, up to six recent user and model exchanges, the date, role, current page, form type, prior topic and names of collected fields. Tool summaries may include an action, outcome, counts, date and missing field labels. The app does not attach database rows, saved form contents or approval inputs. Messages you type can contain sensitive information. Keep secrets and real patient data out of chat. Starting a new chat or switching models clears the history sent on the next turn.
 
-Without a key, or with `CRM_LOCAL_ONLY=true` in the demo Compose environment, only rule-based commands run. If an NVIDIA request fails, the assistant shows a notice and tries the local parser. The private deployment uses separate credentials and does not load the demo key file.
+Choose **Local only** for rule-based commands within the CRM. Without a key, or with `CRM_LOCAL_ONLY=true` in the demo Compose environment, this is the only mode. If a hosted request fails, the assistant offers a retry and leaves the workspace unchanged. The private deployment uses separate credentials and does not load the demo key file.
 
 ## Private Compose deployment
 
@@ -76,7 +84,7 @@ docker compose -p sysengine-test down
 
 The suite checks assistant drafts, cancellation, conflicts, role restrictions, disabled sessions, stale edits, repeated confirmations, visit progression, follow-ups, conversational lookups, typed approval, linked-record protection, deletion and mobile layout. `private-check.mjs` is a separate integration test for a fresh disposable private stack. It requires `PRIVATE_PORT` and `CRM_ADMIN_PASSWORD` in the process environment, assumes the default administrator name and writes fictional records.
 
-For an optional live demo check with both NVIDIA models enabled, run `node nvidia-test.mjs` against the NVIDIA-enabled demo with `CRM_TEST_URL` set to its URL. This sends two fictional form commands and a greeting, cancels the drafts and checks local mode and simulated service failure.
+For an optional live demo check with both NVIDIA models enabled, run `node nvidia-test.mjs` against the NVIDIA-enabled demo with `CRM_TEST_URL` set to its URL. It uses fictional inputs to check both models, conversation history, a budget question, appointment results, navigation, patient intake, account drafting, local commands and a simulated outage. It makes no patient, visit or account changes. Run `node cursor-test.mjs` on the same demo for a live check of the model’s search and guide actions, including mobile layout and interruption.
 
 ## Design
 

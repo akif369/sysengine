@@ -18,16 +18,14 @@ app.addHook("onRequest", async (req, reply) => {
 app.setErrorHandler((e, r, s) => {
   if (e.publicStatus) return s.code(e.publicStatus).send({ error: e.message });
   if (e.code === "23505")
-    return s
-      .code(409)
-      .send({
-        error:
-          e.constraint_name === "reserved"
-            ? "This doctor’s slot is taken. Choose another time."
-            : e.constraint_name === "patient_slot"
-              ? "This patient has another appointment at this time."
-              : "This name is already in use.",
-      });
+    return s.code(409).send({
+      error:
+        e.constraint_name === "reserved"
+          ? "This doctor’s slot is taken. Choose another time."
+          : e.constraint_name === "patient_slot"
+            ? "This patient has another appointment at this time."
+            : "This name is already in use.",
+    });
   if (
     e.name === "ZodError" ||
     e.code === "23503" ||
@@ -57,7 +55,7 @@ app.post("/:method", async (r, s) => {
   if (m === "password") return changePassword(user, b, s);
   if (m === "staff") return manageStaff(user, b);
   if (m === "data") return workspace(user);
-  if (m === "parse" && model && user.role !== "Doctor") return extract(b);
+  if (m === "parse" && model) return extract(b, user);
   if (m === "review") return prepare(user, token, b);
   if (m === "discard") {
     await q`delete from reviews where token=${b.key} and session=${token}`;

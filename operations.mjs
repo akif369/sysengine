@@ -121,9 +121,9 @@ export async function workspace(user) {
       demo,
       today,
       time,
-      ai: !!model && !restricted,
-      model: restricted ? null : model,
-      models: restricted || !model ? [] : models,
+      ai: !!model,
+      model,
+      models: model ? models : [],
       patients:
         await db`select id,name,phone,dob::text,created::text,version from patients p where deleted_at is null and (not ${restricted} or exists(select 1 from appointments a where a.patient=p.id and a.doctor=${doc} and a.status!='Cancelled')) order by id desc`,
       doctors:

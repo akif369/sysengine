@@ -31,15 +31,24 @@ import {
   ClipboardList,
   Check,
 } from "lucide-react";
+import { runCursor, WorkspaceCursor, type Mark } from "./workspace-cursor";
 import { shift, wait } from "./agent";
+import { secretPattern, type Topic } from "./assistant";
+import { slots } from "./schedule";
+import { classify, resolveInteraction, type Choice } from "./interaction";
+import type { Registration } from "./registration";
 import {
-  decide,
-  localIntent,
-  slots,
-  secretPattern,
-  type Topic,
-} from "./assistant";
-import { ApprovalBox, Conversation, type Turn } from "./conversation";
+  inference,
+  recentExchanges,
+  toolSummary,
+  type Exchange,
+} from "./model-turn";
+import {
+  ApprovalBox,
+  Conversation,
+  DraftChoice,
+  type Turn,
+} from "./conversation";
 import { api, ApiError, Row } from "./client";
 import { Login, Staff, Account } from "./accounts";
 import { statuses, transitions, reserved, queueActions } from "./workflow.mjs";
@@ -138,16 +147,34 @@ function Spark({ values }: { values: number[] }) {
   );
 }
 export default function Home() {
+  const [mark, markControl] = useState<Mark>();
   const [chosenModel, chooseModel] = useState<string>();
   const [thread, setThread] = useState<Turn[]>([]);
+  const [registration, setRegistration] = useState<Registration>();
+  const [replacement, setReplacement] = useState<{
+    type: string;
+    data: Row;
+    fields: string[];
+  }>();
   const [directoryOnly, setDirectoryOnly] = useState(false);
   const pendingEdit = useRef<Row>(undefined);
   const [phrase, setPhrase] = useState("");
   const context = useRef<Topic>({});
-  const previousChat = useRef<{ question: string; answer: string }>(undefined);
+  const chatHistory = useRef<Exchange[]>([]);
+  const [staffRequest, setStaffRequest] = useState<Row>();
   const pending = useRef<AbortController>(null);
   function updateTurn(change: Partial<Turn>) {
-    setThread((old) => [...old.slice(0, -1), { ...old.at(-1), ...change }]);
+    // Local receipts and errors must never inherit a model attribution.
+    setThread((old) => [
+      ...old.slice(0, -1),
+      {
+        ...old.at(-1),
+        ...("reply" in change
+          ? { provider: undefined, details: undefined }
+          : {}),
+        ...change,
+      },
+    ]);
   }
   function H(reply: string) {
     updateTurn({ reply });
@@ -155,9 +182,10 @@ export default function Home() {
   function newChat() {
     stop();
     context.current = {};
-    previousChat.current = undefined;
+    chatHistory.current = [];
     G("");
     setThread([]);
+    setRegistration(undefined);
   }
   const [profile, setProfile] = useState<number>(),
     [scope, setScope] = useState("Open"),
@@ -248,11 +276,37 @@ export default function Home() {
   function stop() {
     run.current++;
     pending.current?.abort();
+    markControl(undefined);
     C(null);
     F(false);
   }
+  function interrupt() {
+    stop();
+    M(false);
+    updateTurn({
+      tool: undefined,
+      reply: "Stopped. You can continue manually.",
+    });
+  }
+  useEffect(() => {
+    if (!mark) return;
+    function escape(e: KeyboardEvent) {
+      if (e.key === "Escape") interrupt();
+    }
+    function manual(e: PointerEvent) {
+      if (!(e.target as Element).closest(".cleo-tip, .stop-agent")) interrupt();
+    }
+    document.addEventListener("keydown", escape);
+    document.addEventListener("pointerdown", manual, true);
+    return () => {
+      document.removeEventListener("keydown", escape);
+      document.removeEventListener("pointerdown", manual, true);
+    };
+  }, [!!mark]);
+  useEffect(() => () => pending.current?.abort(), []);
   function close(saved = false) {
     stop();
+    setReplacement(undefined);
     pendingEdit.current = undefined;
     E("");
     T("");
@@ -266,6 +320,10 @@ export default function Home() {
   function go(i: number) {
     if (saving) return;
     close();
+    showPage(i);
+  }
+  function showPage(i: number) {
+    setStaffRequest(undefined);
     setDirectoryOnly(false);
     setProfile(undefined);
     setScope("Open");
@@ -277,6 +335,7 @@ export default function Home() {
   }
   function open(t: string, row: Row = {}, follow: any = null, saved = false) {
     close(saved);
+    setRegistration(undefined);
     T(t);
     reset({
       ...(t === "Appointment"
@@ -404,6 +463,7 @@ export default function Home() {
   async function fill(t: string, data: Row, receipt = "") {
     const key = ++run.current;
     setAssisted(true);
+    updateTurn({ progress: "Filling " + t.toLowerCase() + " form…" });
     F(true);
     await wait(120);
     let unavailable = false;
@@ -447,8 +507,8 @@ export default function Home() {
     }
     if (key !== run.current) return;
     const missing = fields[t].filter((f: string) => !getValues(f));
-    H(
-      invalidStatus
+    if (!activeModel || invalidStatus || unavailable || missing.length) {
+      const notice = invalidStatus
         ? "That status isn’t available for this visit. Check its date and current status."
         : unavailable
           ? "That time is unavailable. Choose an open time in the form."
@@ -456,8 +516,10 @@ export default function Home() {
             ? "Please complete " +
               missing.map((f: string) => labels[f]).join(", ") +
               "."
-            : "Review the details, then confirm to save.",
-    );
+            : "Review the details, then confirm to save.";
+      if (activeModel) updateTurn({ details: notice });
+      else H(notice);
+    }
     updateTurn({ tool: receipt + "Prepared " + t.toLowerCase() + " draft" });
     F(false);
     await wait(1900);
@@ -489,8 +551,8 @@ export default function Home() {
       if (fromChat)
         updateTurn({
           tool: "Waiting for approval",
-          reply:
-            "Check the selected record and type " +
+          details:
+            "Type " +
             snapshot.approval.word +
             " in the review box to continue.",
         });
@@ -502,17 +564,35 @@ export default function Home() {
       V(false);
     }
   }
-  async function ask(input: string) {
+  async function ask(input: string, choice?: Choice) {
     const text = input.trim();
-    if (!text || busy || saving || review) return;
-    const local = localIntent(text, context.current, type);
+    if (!text || busy || saving || review || replacement) return;
+    const hosted = !!activeModel && !choice && !secretPattern.test(text);
+    const local = hosted
+      ? ""
+      : choice?.kind === "check"
+        ? choice.tab === "open"
+          ? "Availability"
+          : "Appointments"
+        : choice
+          ? ""
+          : classify(text, context.current, type, !!registration);
+
+    const progress =
+      choice?.kind === "book" || local === "Availability"
+        ? "Checking availability…"
+        : local === "Appointments" || local === "Queue"
+          ? "Checking appointments…"
+          : local === "Patient"
+            ? "Reading patient details…"
+            : "Thinking…";
     const question = secretPattern.test(text)
       ? "[Private message withheld]"
       : text;
-    setThread((old) => [...old.slice(-19), { question }]);
+    setThread((old) => [...old.slice(-19), { question, progress }]);
     G("");
     E("");
-    if (type === "Complete") {
+    if (type === "Complete" && !hosted) {
       H("Review the follow-up in the open dialog.");
       return;
     }
@@ -521,36 +601,39 @@ export default function Home() {
     pending.current = controller;
     F(true);
     try {
-      let model: Row = {};
-      // Simple commands and sensitive lookups can stay entirely in the workspace.
-      if (
-        activeModel &&
-        (!local ||
-          ["Greeting", "Patient", "Appointment", "Follow-up"].includes(local))
-      ) {
+      // A picked record refines the existing tool call locally. Never send its label to NVIDIA.
+      let model: Row = choice?.kind === "select" ? choice.decision : {};
+      const payload = {
+        message: text,
+        model: activeModel,
+        page: pages[page],
+        form: type && type !== "Complete" ? type : undefined,
+        intake: registration ? Object.keys(registration.data) : undefined,
+        topic: context.current.topic,
+        history: recentExchanges(chatHistory.current),
+      };
+      if (hosted) {
         try {
-          model = await api(
-            "parse",
-            {
-              message: text,
-              form: type || undefined,
-              model: activeModel,
-              topic: context.current.topic,
-              previous: local ? undefined : previousChat.current,
-            },
-            controller.signal,
-          );
-        } catch {
-          if (key !== run.current) return;
-          updateTurn({ fallback: true });
+          model = await inference(payload, controller.signal);
+        } catch (error) {
+          if (key === run.current)
+            updateTurn({
+              providerError:
+                error instanceof ApiError && error.status === 502
+                  ? "The model couldn’t interpret this request. Try rephrasing it."
+                  : "NVIDIA unavailable. No action taken.",
+            });
+          return;
         }
+        if (key !== run.current) return;
+        if (model.intent !== "Chat")
+          updateTurn({ progress: "Checking the workspace…" });
       }
-      if (key !== run.current) return;
-      previousChat.current = undefined;
       const intent = local || model.intent;
       const conversational = [
         "Chat",
         "Help",
+        "PatientGuide",
         "Thanks",
         "Approval",
         "Secret",
@@ -558,38 +641,152 @@ export default function Home() {
         "Bulk",
         "Hold",
       ].includes(intent);
-      const currentDb = conversational || type ? db : await refresh();
-      if (key !== run.current || !currentDb) return;
-      const result = decide(
+      const currentDb =
+        conversational ||
+        type ||
+        choice?.kind === "cancel" ||
+        intent === "CancelRegistration"
+          ? db
+          : await refresh();
+      if (key !== run.current) return;
+      if (!currentDb) {
+        H("The workspace just refreshed. Please try again.");
+        return;
+      }
+      const result = resolveInteraction(
         text,
         currentDb,
         { ...context.current, patient: profile ?? context.current.patient },
         local,
         model,
         type,
+        registration,
+        choice,
       );
-      if (!local && model.intent === "Chat" && model.reply)
-        previousChat.current = { question, answer: model.reply };
+      let provider: string | undefined;
+      let details: string | undefined;
+      if (hosted) {
+        const summary = toolSummary(result, intent);
+        if (summary) {
+          updateTurn({ progress: "Writing a reply…" });
+          let response: Row;
+          try {
+            response = await inference(
+              { ...payload, result: summary },
+              controller.signal,
+            );
+          } catch (error) {
+            if (key === run.current)
+              updateTurn({
+                providerError:
+                  error instanceof ApiError && error.status === 502
+                    ? "The model couldn’t interpret this request. Try rephrasing it."
+                    : "NVIDIA unavailable. No action taken.",
+              });
+            return;
+          }
+          if (key !== run.current) return;
+          if ((result.stats || result.issue) && !result.schedule)
+            details = result.reply.split("\n").slice(1).join("\n");
+          result.reply = response.reply;
+        }
+        if (summary || intent === "Chat") {
+          provider = activeModel.includes("bolt")
+            ? "NVIDIA · Bolt"
+            : "NVIDIA · Lightning";
+          chatHistory.current = recentExchanges([
+            ...chatHistory.current,
+            { question, answer: result.reply },
+          ]);
+        }
+      }
       if (result.context) context.current = result.context;
+      if (result.registration) setRegistration(result.registration);
+      if (
+        intent === "CancelRegistration" ||
+        choice?.kind === "cancel" ||
+        result.draft ||
+        result.review
+      )
+        setRegistration(undefined);
       updateTurn({
         reply: result.reply,
+        provider,
+        details,
         tool: result.tool,
         suggestions: result.suggestions,
+        schedule: result.schedule,
+        destination: result.destination,
+        options: result.options,
       });
+      if (result.mode === "reply" || result.mode === "collect") return;
       if (result.review) {
         await requestApproval(result.review.type, result.review.data, true);
         return;
       }
-      if (result.view) {
+      if (result.view || result.steps) {
         const view = result.view;
-        go(view.page);
-        setDirectoryOnly(view.page === 1);
-        B(view.day || currentDb.today);
-        S(view.search || "");
-        setScope(view.scope || "Open");
-        setQueueFilter(view.queue || "All");
-        if (innerWidth <= 1050 && /^(open|show|list|find|search)/i.test(text))
-          A(false);
+        if (type || document.querySelector(".staff-tools form")) {
+          H("Finish or cancel the open draft before navigating.");
+          return;
+        }
+        if (innerWidth <= 1050) A(false);
+        try {
+          const done = await runCursor({
+            page,
+            role: user.role,
+            reduce: !!reduce,
+            signal: controller.signal,
+            mark: markControl,
+            menu: M,
+            view,
+            steps: result.steps,
+            type: S,
+            progress: (progress) => updateTurn({ progress }),
+            navigate: (dest) => {
+              showPage(dest.page);
+              if (result.account) setStaffRequest({ ...result.account });
+              setDirectoryOnly(dest.page === 1);
+              B(dest.day || currentDb.today);
+              setScope(dest.scope || "Open");
+              setQueueFilter(dest.queue || "All");
+            },
+          });
+          if (key !== run.current) return;
+          if (result.steps) {
+            const notes = result.steps.map((s) => s.tip).join("\n");
+            updateTurn({
+              tool: done ? "Walkthrough finished" : "Walkthrough closed",
+              details: done ? notes : undefined,
+              provider: done
+                ? activeModel.includes("bolt")
+                  ? "NVIDIA · Bolt"
+                  : "NVIDIA · Lightning"
+                : undefined,
+            });
+            if (done)
+              chatHistory.current = recentExchanges([
+                ...chatHistory.current,
+                { question, answer: notes.slice(0, 1200) },
+              ]);
+          } else {
+            updateTurn({
+              tool: result.account
+                ? "Opened staff form"
+                : view.search
+                  ? "Searched " + pages[view.page]
+                  : "Opened " + pages[view.page],
+            });
+          }
+        } catch {
+          if (key === run.current)
+            H("That control isn’t available right now. Please try again.");
+        } finally {
+          if (key === run.current) {
+            markControl(undefined);
+            M(false);
+          }
+        }
         return;
       }
       if (!result.draft) return;
@@ -613,16 +810,14 @@ export default function Home() {
           ([field, value]) =>
             value && getValues(field) && getValues(field) != value,
         );
-        if (
-          changed.length &&
-          !confirm(
-            "Replace " +
-              changed.map(([field]) => labels[field]).join(", ") +
-              " in this draft?",
-          )
-        ) {
+        if (changed.length) {
+          setReplacement({
+            type: plan.type,
+            data: plan.data,
+            fields: changed.map(([field]) => labels[field]),
+          });
           updateTurn({
-            reply: "I kept your draft unchanged.",
+            reply: "Should I replace the existing fields?",
             tool: undefined,
           });
           return;
@@ -785,6 +980,7 @@ export default function Home() {
             return (
               <button
                 key={label}
+                id={"nav-" + i}
                 className={page === i ? "active" : ""}
                 onClick={() => go(i)}
               >
@@ -950,8 +1146,12 @@ export default function Home() {
                       <Search />
                       <input
                         placeholder="Search…"
+                        aria-label={"Search " + pages[page]}
                         value={search}
-                        onChange={(e) => S(e.target.value)}
+                        onChange={(e) => {
+                          if (mark) interrupt();
+                          S(e.target.value);
+                        }}
                       />
                     </div>
                   )}
@@ -1153,6 +1353,7 @@ export default function Home() {
               )}
               {page === 5 && (
                 <Staff
+                  draft={staffRequest}
                   staff={staff.filter((u: Row) => matches(u.name, u.role))}
                   user={user}
                   refresh={refresh}
@@ -1433,20 +1634,13 @@ export default function Home() {
               <Conversation
                 thread={thread}
                 busy={busy}
+                registration={registration}
                 ask={!type && !saving ? ask : undefined}
               />
             )}
           </div>
           {busy && (
-            <button
-              onClick={() => {
-                stop();
-                updateTurn({
-                  tool: undefined,
-                  reply: "Stopped. You can continue manually.",
-                });
-              }}
-            >
+            <button className="stop-agent" onClick={interrupt}>
               Stop agent
             </button>
           )}
@@ -1462,7 +1656,11 @@ export default function Home() {
               disabled={!!review || saving}
               maxLength={800}
               placeholder={
-                review ? "Review the request to continue" : "Ask anything…"
+                review
+                  ? "Review the request to continue"
+                  : registration
+                    ? "Enter patient details…"
+                    : "Ask anything…"
               }
               value={msg}
               onChange={(e) => G(e.target.value)}
@@ -1488,7 +1686,7 @@ export default function Home() {
                     value={activeModel}
                     onChange={(e) => {
                       chooseModel(e.target.value);
-                      previousChat.current = undefined;
+                      chatHistory.current = [];
                     }}
                   >
                     {db.models.map((id: string) => (
@@ -1499,7 +1697,7 @@ export default function Home() {
                     <option value="">Local only</option>
                   </select>
                 ) : (
-                  "Local assistant"
+                  "Local commands"
                 )}
               </small>
               <button
@@ -1512,12 +1710,28 @@ export default function Home() {
             </div>
             {activeModel && (
               <small className="provider-info">
-                NVIDIA may receive chat messages. Use fictional data.
+                Chats go to NVIDIA. Use fictional data only.
               </small>
             )}
           </form>
         </aside>
       )}
+      {replacement && (
+        <DraftChoice
+          fields={replacement.fields}
+          decide={(replace) => {
+            setReplacement(undefined);
+            if (!replace) {
+              H("I kept your draft unchanged.");
+              return;
+            }
+            K(false);
+            if (innerWidth <= 1050) A(false);
+            fill(replacement.type, replacement.data);
+          }}
+        />
+      )}
+      {mark && <WorkspaceCursor mark={mark} reduce={!!reduce} />}
       {cursor && (
         <motion.div
           className={
