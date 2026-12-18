@@ -78,6 +78,7 @@ function describe(el: Control, id: number) {
     id,
     kind,
     label,
+    patientId: el.dataset.patientId ? Number(el.dataset.patientId) : undefined,
     value,
     choices,
     required: (field && el.required) || undefined,

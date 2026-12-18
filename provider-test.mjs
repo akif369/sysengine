@@ -2,6 +2,34 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { claude, lightning, bolt, superVL } from "./app/models.mjs";
+import { patientDetails } from "./app/patient-details.mjs";
+
+test("registration collects user answers across turns without treating visit dates as contact details", () => {
+  const collect = (...turns) => patientDetails(turns, "2026-12-18");
+  const expected = { phone: "000000038", dob: "2004-01-07" };
+  assert.deepEqual(collect("000000038, 07-01-2004"), expected);
+  assert.deepEqual(
+    collect("phone number is 000000038, DOB is 07-01-2004"),
+    expected,
+  );
+  assert.deepEqual(
+    collect("000000038", "7/1/2004", "Tomorrow at 2 PM"),
+    expected,
+  );
+  assert.deepEqual(collect("DOB 2004-01-07", "000 000 038"), expected);
+  assert.deepEqual(collect("07-01-2004"), { dob: expected.dob });
+  assert.deepEqual(
+    collect("Register, DOB 7 January 2004, book on 2026-12-18"),
+    { dob: expected.dob },
+  );
+  assert.deepEqual(collect("Book a visit on 2026-12-18"), {});
+  assert.deepEqual(collect("31-02-2004"), {});
+  assert.deepEqual(collect("000000038", "Phone is 1234"), {});
+  assert.deepEqual(collect("DOB 19-12-2026"), {});
+  assert.deepEqual(collect("DOB 01-07-2004", "DOB 07-01-2004"), {
+    dob: expected.dob,
+  });
+});
 
 const user = { role: "Receptionist" };
 const chat = { intent: "Chat", reply: "A synthetic answer" };
@@ -212,6 +240,18 @@ test("NVIDIA screen tools validate the target, value, privacy and model", async 
   action = { action: "type", target: 2, value: "1991-01-02" };
   assert.equal((await run()).action, "ask");
   assert.deepEqual(await run({ message: "DOB 1991-01-02" }), action);
+  const intake = {
+    message: "000000038, 07-01-2004",
+    taskMessages: ["Register a new patient", "000000038, 07-01-2004"],
+  };
+  assert.equal((await run(intake)).value, "2004-01-07");
+  action = { action: "type", target: 1, value: "000000039" };
+  assert.equal((await run(intake)).value, "000000038");
+  action = { action: "ask", message: "Please provide phone number and DOB." };
+  const partial = await run({ message: "Phone 000000038" });
+  assert.match(partial.message, /Date of birth/);
+  assert.doesNotMatch(partial.message, /phone/i);
+  assert.doesNotMatch((await run(intake)).message, /please provide/i);
   action = { action: "click", target: 4 };
   assert.deepEqual(await run(), action);
   const schedule = {
@@ -229,6 +269,10 @@ test("NVIDIA screen tools validate the target, value, privacy and model", async 
   };
   action = { action: "select", target: 1, value: "10:00" };
   const booking = { screen: schedule, message: "Book at 10 pm" };
+  assert.equal(
+    (await run({ screen: schedule, message: "Book a visit" })).action,
+    "ask",
+  );
   assert.equal((await run(booking)).action, "ask");
   assert.deepEqual(await run({ ...booking, message: "Book at 10 am" }), action);
   action = { action: "select", target: 1, value: "16:30" };
@@ -266,4 +310,38 @@ test("NVIDIA screen tools validate the target, value, privacy and model", async 
   assert.deepEqual(await run(conditional), action);
   action = { action: "click", target: 7 };
   assert.deepEqual(await run(conditional), action);
+  await assert.rejects(run({ ...conditional, patientSearches: [] }), {
+    publicStatus: 502,
+  });
+  const afterSearch = {
+    ...conditional,
+    steps: ["Searched patients · Maxwell Robert"],
+  };
+  const question = await run(afterSearch);
+  assert.match(question.message, /phone number and date of birth/);
+  const answer = {
+    ...afterSearch,
+    message: intake.message,
+    taskMessages: [conditional.message, intake.message],
+  };
+  assert.deepEqual(await run(answer), action);
+  action = { action: "click", target: 8 };
+  const book = {
+    ...answer,
+    screen: {
+      ...conditional.screen,
+      controls: [{ id: 8, kind: "button", label: "Book", patientId: 20 }],
+    },
+  };
+  await assert.rejects(run(book), { publicStatus: 502 });
+  const match = {
+    id: 21,
+    name: "Maxwell Robert",
+    phone: "000000038",
+    dob: "2004-01-07",
+  };
+  book.patientSearches = [{ query: match.name, total: 1, matches: [match] }];
+  await assert.rejects(run(book), { publicStatus: 502 });
+  book.screen.controls[0].patientId = 21;
+  assert.deepEqual(await run(book), action);
 });

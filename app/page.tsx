@@ -1652,6 +1652,7 @@ export default function Home() {
                         </td>
                         <td>
                           <button
+                            data-patient-id={p.id}
                             disabled={readOnly}
                             onClick={() =>
                               open("Appointment", { patient: p.id })

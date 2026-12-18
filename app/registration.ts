@@ -1,3 +1,4 @@
+import { birthDate, birthPattern } from "./patient-details.mjs";
 import { parse } from "./agent";
 import type { Row } from "./client";
 
@@ -14,47 +15,6 @@ export type Registration = {
 
 export const startPatient =
   /^(?:(?:please|i (?:want|need) to|can you|could you)\s+)*(?:(?:register|create|add|onboard)\s+)?(?:a\s+)?(?:new\s+)?patient(?:\s+please)?[.!? ]*$/i;
-const birthPattern =
-  /\b(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[./-]\d{1,2}[./-]\d{4}|\d{1,2}\s+[a-z]{3,9}\s+\d{4}|[a-z]{3,9}\s+\d{1,2},?\s+\d{4})\b/i;
-
-function birthDate(raw: string, today: string) {
-  const parts = raw.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/);
-  const months = [
-    "jan",
-    "feb",
-    "mar",
-    "apr",
-    "may",
-    "jun",
-    "jul",
-    "aug",
-    "sep",
-    "oct",
-    "nov",
-    "dec",
-  ];
-  const month = raw.match(/[a-z]+/i)?.[0];
-  const [year, m, d] = parts
-    ? [+parts[3], +parts[2], +parts[1]]
-    : month
-      ? [
-          +raw.slice(-4),
-          months.indexOf(month.slice(0, 3).toLowerCase()) + 1,
-          Number(raw.match(/\b\d{1,2}\b/)?.[0]),
-        ]
-      : raw.split("-").map(Number);
-  const date = new Date(Date.UTC(year, m - 1, d));
-  if (
-    !Number.isFinite(+date) ||
-    date.getUTCFullYear() !== year ||
-    date.getUTCMonth() !== m - 1 ||
-    date.getUTCDate() !== d
-  )
-    return;
-  const iso = date.toISOString().slice(0, 10);
-  if (iso <= today) return iso;
-}
-
 // During intake a bare name, number or date is an answer, not a new lookup.
 export function registrationAnswer(text: string) {
   return (

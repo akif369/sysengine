@@ -6,6 +6,8 @@ import { lightning, bolt, superVL, nvidiaModels } from "./app/models.mjs";
 const base = process.env.CRM_TEST_URL || "http://localhost:3000";
 const live = process.argv.includes("--live");
 const conditional = process.argv.includes("--conditional");
+const dayFirst = process.argv.includes("--day-first");
+const labeled = process.argv.includes("--labeled");
 const model = process.argv.includes("--super-vl")
   ? superVL
   : process.argv.includes("--bolt")
@@ -178,12 +180,31 @@ try {
   if (live && conditional) {
     if (!process.argv.includes("--dashboard"))
       await page.locator("#nav-1").click();
+    const started = performance.now();
+    const patientName = dayFirst ? "Ronaldo Cristpher" : "Maxwell Robert";
+    const phone = dayFirst ? "000000038" : "0000000038";
+    const dob = dayFirst ? "2004-01-07" : "1996-04-09";
     await send(
-      "book appointment for maxwell robert if no record create new paitnent and book for dr sarah thomas",
+      dayFirst
+        ? "book appointmen for ronaldo cristpher if no record create new patient and book appointment for dr sarah thomas"
+        : "book appointment for maxwell robert if no record create new paitnent and book for dr sarah thomas",
     );
     const turn = page.locator(".turn").last();
     const waitForQuestion = async (pattern) => {
-      await turn.locator("p,.fallback").first().waitFor();
+      await turn
+        .locator("p,.fallback")
+        .or(
+          page.locator(
+            "#approval-phrase,#field-review:has-text('Confirm and save')",
+          ),
+        )
+        .first()
+        .waitFor();
+      assert.equal(
+        await turn.locator("p,.fallback").count(),
+        1,
+        "Unexpected review before collecting all fields",
+      );
       const reply = await turn.locator("p,.fallback").first().innerText();
       assert.doesNotMatch(
         reply,
@@ -196,18 +217,34 @@ try {
       (await turn
         .locator(".agent-actions li")
         .filter({ hasText: /Searched patients/i })
-        .count()) <= 1,
+        .count()) === 1,
     );
-    await send("Phone 0000000038, DOB 1996-04-09");
+    if (dayFirst && process.argv.includes("--split")) {
+      await send(phone);
+      await waitForQuestion(/birth|DOB/i);
+      assert.doesNotMatch(
+        await turn.locator("p").first().innerText(),
+        /phone|mobile/i,
+      );
+      await send("07-01-2004");
+    } else
+      await send(
+        dayFirst
+          ? labeled
+            ? "phone number is " + phone + ", DOB is 07-01-2004"
+            : phone + ", 07-01-2004"
+          : "Phone 0000000038, DOB 1996-04-09",
+      );
     await page
       .locator("#approval-phrase")
       .or(turn.locator("p,.fallback"))
       .first()
       .waitFor();
     assert.equal(review?.action, "Patient", await turn.innerText());
-    assert.match(review.data.name, /^maxwell robert$/i);
-    assert.equal(review.data.phone, "0000000038");
-    assert.equal(review.data.dob, "1996-04-09");
+    assert.equal(review.data.name.toLowerCase(), patientName.toLowerCase());
+    assert.equal(review.data.phone, phone);
+    assert.equal(review.data.dob, dob);
+    assert.equal(confirmed, 0);
     await page.fill("#approval-phrase", "CONFIRM");
     await confirm();
     await page.locator("#approval-phrase").waitFor({ state: "hidden" });
@@ -224,7 +261,14 @@ try {
     assert.equal(review.data.day, tomorrow);
     assert.equal(review.data.slot, "14:00");
     assert.equal(confirmed, 1);
-    console.log("PASS conditional registration and booking");
+    console.log(
+      "PASS conditional registration and booking",
+      model,
+      calls.length,
+      "agent requests",
+      ((performance.now() - started) / 1000).toFixed(1),
+      "seconds",
+    );
   } else if (live && process.argv.includes("--cursor")) {
     await page.emulateMedia({ reducedMotion: "no-preference" });
     await send("Open Doctors and search for hello.");

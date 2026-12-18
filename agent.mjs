@@ -4,6 +4,7 @@ import { generate, models } from "./extract.mjs";
 import { nvidiaModels, secretPattern, socialReply } from "./app/models.mjs";
 import { reject } from "./common.mjs";
 import { tomorrowWord } from "./app/workflow.mjs";
+import { patientDetails } from "./app/patient-details.mjs";
 
 const id = z.number().int().positive();
 const message = z.string().trim().min(1).max(1200);
@@ -51,6 +52,7 @@ const request = z.strictObject({
             "disabled",
           ]),
           label: z.string().max(300),
+          patientId: id.optional(),
           value: z.string().max(800).optional(),
           context: z.string().max(400).optional(),
           choices: z.string().max(4500).optional(),
@@ -85,28 +87,50 @@ const searchKey = (text) => text.trim().replace(/\s+/g, " ").toLowerCase();
 function searchGuidance(searches, screen, role) {
   if (!searches.length) return "";
   const last = searches.at(-1);
-  const add = screen.controls.find(
-    (c) => c.kind === "button" && c.label === "Add patient",
-  );
   const result =
     "\nThe patientSearches results cover the full accessible directory, including other pages. Never repeat a completed search. ";
-  if (last.total)
+  if (last.total) {
+    const book =
+      last.total === 1 &&
+      screen.controls.find(
+        (c) =>
+          c.kind === "button" &&
+          c.patientId &&
+          c.patientId === last.matches[0]?.id,
+      );
     return (
       result +
-      "Use the matching patient ID. Ask which patient if the match is ambiguous. Do not create a duplicate."
+      "Use the matching patient ID. Ask which patient if the match is ambiguous. Do not create a duplicate. " +
+      (book
+        ? "For a requested appointment with this patient, their Book button is " +
+          JSON.stringify({ action: "click", target: book.id }) +
+          ". Do not change list filters."
+        : "")
     );
+  }
+  const add =
+    screen.controls.find(
+      (c) => c.kind === "button" && c.label === "Add patient",
+    ) ??
+    screen.controls.find((c) => c.kind === "button" && c.label === "Patients");
   return (
     result +
     "No record matched the latest query. A shared surname does not identify the same person. " +
     (role === "Doctor"
       ? "You only see your own patients. Do not register anyone."
       : "If the user requested registration when missing, proceed with registration before booking. " +
-        (add ? "The Add patient button is target " + add.id + ". " : "") +
-        "Ask for missing phone and date of birth. Otherwise report no match or ask for clarification.")
+        (add
+          ? "To reach registration use " +
+            add.label +
+            ": " +
+            JSON.stringify({ action: "click", target: add.id }) +
+            ". "
+          : "") +
+        "Ask only for details still missing. Otherwise report no match or ask for clarification.")
   );
 }
 
-function clarifySearch(search, role) {
+function clarifySearch(search, role, details) {
   if (search.total === 1 && search.matches[0]) {
     const { name, id } = search.matches[0];
     return {
@@ -133,12 +157,30 @@ function clarifySearch(search, role) {
       "” in the available records. " +
       (role === "Doctor"
         ? "Can you check the spelling or give me the patient ID?"
-        : "To register a new patient, please provide their phone number and date of birth (YYYY-MM-DD). Otherwise, please check the spelling or give me the patient ID."),
+        : missingContact(details).length
+          ? "To register a new patient, please provide their " +
+            missingContact(details).join(" and ") +
+            (details.dob ? "." : " (DD-MM-YYYY or YYYY-MM-DD).")
+          : "I have the contact details. Should I open a new patient form?"),
   };
 }
-function askForFields(screen, fallback) {
+const patientFields = new Map([
+  ["Phone number", "phone"],
+  ["Date of birth", "dob"],
+]);
+function missingContact(details) {
+  return [...patientFields]
+    .filter(([, key]) => !details[key])
+    .map(([label]) => label.toLowerCase());
+}
+function askForFields(screen, details, fallback) {
   const missing = screen.controls
-    .filter((field) => field.required && !field.value)
+    .filter(
+      (field) =>
+        field.required &&
+        !field.value &&
+        !details[patientFields.get(field.label)],
+    )
     .map((field) => field.label);
   const matches = screen.controls
     .filter((field) => field.label.startsWith("Book with "))
@@ -152,7 +194,9 @@ function askForFields(screen, fallback) {
         : "") +
       "Please provide " +
       (missing.length ? missing.join(" and ") : fallback) +
-      ". Use YYYY-MM-DD for dates.",
+      (missing.includes("Date of birth")
+        ? ". Use DD-MM-YYYY or YYYY-MM-DD for the birth date."
+        : "."),
   };
 }
 
@@ -179,7 +223,7 @@ function requestedTime(texts) {
   }
 }
 
-function checkAction(action, screen, userText) {
+function checkAction(action, screen, userText, details) {
   if (!("target" in action)) return action;
   const c = screen.controls.find((c) => c.id === action.target);
   if (!c) return;
@@ -199,6 +243,21 @@ function checkAction(action, screen, userText) {
     )
       return;
     const time = requestedTime(userText);
+    if (
+      !time &&
+      !c.value &&
+      !userText.some((t) =>
+        /\b(?:any\s*time|any available|earliest|latest|first available|next available|noon|morning|evening|afternoon|at \d{1,2}\b)\b/i.test(
+          t,
+        ),
+      )
+    ) {
+      return {
+        action: "ask",
+        message:
+          "What date and time would you like for the appointment? Visits start every half hour from 9 AM to 4:30 PM IST.",
+      };
+    }
     if (time && !c.choices?.includes(time + "=")) {
       return {
         action: "ask",
@@ -224,22 +283,14 @@ function checkAction(action, screen, userText) {
     return;
   if (action.action === "type") {
     if (!["text", "date"].includes(c.kind)) return;
-    const supplied =
-      c.label === "Phone number"
-        ? /^\d{7,15}$/.test(action.value) &&
-          userText.some((t) =>
-            t
-              .replace(/\b\d{4}-\d\d-\d\d\b/g, " ")
-              .replace(/(\d)[ ()-]+(?=\d)/g, "$1")
-              .split(/\D+/)
-              .includes(action.value),
-          )
-        : c.label === "Date of birth"
-          ? userText.some((t) => t.includes(action.value))
-          : true;
-    if (!supplied || (!action.value && c.required)) {
-      return askForFields(screen, c.label);
+    const key = patientFields.get(c.label);
+    if (key) {
+      if (!details[key]) return askForFields(screen, details, c.label);
+      // The model chooses the control. The user supplies the exact value.
+      action = { ...action, value: details[key] };
     }
+    if (!action.value && c.required)
+      return askForFields(screen, details, c.label);
     if (action.value === c.value) return;
   }
   return action;
@@ -275,6 +326,7 @@ export async function agent(body, user, signal) {
   if (++bucket.count > 60)
     reject("Too many steps. Try again in a minute.", 429);
   const date = new Date(now + 330 * 60000).toISOString();
+  const details = patientDetails(taskMessages, date.slice(0, 10));
   const tomorrow = new Date(Date.parse(date) + 86400000)
     .toISOString()
     .slice(0, 10);
@@ -329,7 +381,36 @@ export async function agent(body, user, signal) {
           (next.kind === "select" ? "select an option" : "type a value") +
           " from the user's instructions, or ask if missing."
         : "";
-  const guidance = searchGuidance(patientSearches, screen, user.role);
+  const conditional = taskMessages.some(
+    (t) =>
+      /\b(?:patient|record|book|appointment)\b/i.test(t) &&
+      /\bif\b.{0,45}\b(?:no|not|missing|doesn['’]?t|isn['’]?t)\b/i.test(t) &&
+      /\b(?:new|register|create|add)\b/i.test(t),
+  );
+  const needsSearch = conditional && !patientSearches.length;
+  const registrationPending =
+    conditional &&
+    !needsSearch &&
+    user.role !== "Doctor" &&
+    patientSearches.every((s) => !s.total);
+  // Collect both required details in one turn before navigating to a form.
+  if (
+    registrationPending &&
+    steps.at(-1)?.startsWith("Searched patients · ") &&
+    missingContact(details).length &&
+    (taskMessages.length === 1 ||
+      Object.keys(patientDetails([message], date.slice(0, 10))).length)
+  )
+    return clarifySearch(patientSearches.at(-1), user.role, details);
+  const guidance =
+    (needsSearch
+      ? "\nThe user requested an existence check. First use the patients tool with the full patient name from the request. Never pick an unrelated record or assume a patient is missing from a partial list."
+      : searchGuidance(patientSearches, screen, user.role)) +
+    (Object.keys(details).length
+      ? "\nValidated registration fields supplied by the user: " +
+        JSON.stringify(details) +
+        ". Use these values exactly. Do not ask for them again. If registering, continue filling the form. If booking after a receipt, ask for the desired date and time if missing."
+      : "");
   const messages = [
     {
       role: "user",
@@ -338,7 +419,8 @@ export async function agent(body, user, signal) {
           conversation: history,
           request: message,
           completed: steps,
-          ...(patientSearches.length ? { patientSearches, taskMessages } : {}),
+          ...(patientSearches.length ? { patientSearches } : {}),
+          ...(taskMessages.length > 1 ? { taskMessages } : {}),
           screen,
           constraints,
           goal: "Continue the user's task using the current screen. Do not repeat. Ask if information is missing.",
@@ -348,6 +430,7 @@ export async function agent(body, user, signal) {
     },
   ];
   let repeatedSearch;
+  let repeatedQuestion = false;
   for (let attempt = 0; attempt < 2; attempt++) {
     signal?.throwIfAborted();
     try {
@@ -359,6 +442,54 @@ export async function agent(body, user, signal) {
         proposed.target = Number(proposed.target);
       const result = actionSchema.safeParse(proposed);
       if (result.success) {
+        if (
+          needsSearch &&
+          !["patients", "ask", "done"].includes(result.data.action)
+        ) {
+          messages.push(
+            { role: "assistant", content: JSON.stringify(result.data) },
+            { role: "user", content: guidance },
+          );
+          continue;
+        }
+        if (
+          result.data.action === "ask" &&
+          /\b(?:phone|mobile|dob|birth|contact number)\b/i.test(
+            result.data.message,
+          ) &&
+          !/\b(?:match|same|duplicate|different|choose|which patient)\b/i.test(
+            result.data.message,
+          ) &&
+          (details.phone || details.dob)
+        ) {
+          if (missingContact(details).length) {
+            if (registrationPending)
+              return clarifySearch(patientSearches.at(-1), user.role, details);
+            if (
+              screen.controls.some(
+                (c) => c.label === "Date of birth" && c.required,
+              )
+            )
+              return askForFields(
+                screen,
+                details,
+                missingContact(details).join(" and "),
+              );
+            return result.data;
+          }
+          repeatedQuestion = true;
+          messages.push(
+            { role: "assistant", content: JSON.stringify(result.data) },
+            {
+              role: "user",
+              content:
+                "Both details were supplied. Choose the next workspace action instead of asking again." +
+                guidance +
+                hint,
+            },
+          );
+          continue;
+        }
         if (result.data.action === "patients") {
           const prior = patientSearches.find(
             (s) => searchKey(s.query) === searchKey(result.data.query),
@@ -379,9 +510,29 @@ export async function agent(body, user, signal) {
             continue;
           }
         }
-        const checked = checkAction(result.data, screen, taskMessages);
+        const checked = checkAction(result.data, screen, taskMessages, details);
+        const control =
+          checked && "target" in checked
+            ? screen.controls.find((c) => c.id === checked.target)
+            : undefined;
+        const choosingPatient = control?.label === "Patient";
+        const patientId =
+          choosingPatient && checked.action === "select"
+            ? Number(checked.value)
+            : control?.patientId;
+        const wrongPatient =
+          conditional &&
+          ((choosingPatient &&
+            checked.action === "press" &&
+            checked.key.startsWith("Arrow")) ||
+            (patientId !== undefined &&
+              !patientSearches.some((s) =>
+                s.matches.some((p) => p.id === patientId),
+              )));
         if (
           checked &&
+          !wrongPatient &&
+          !(registrationPending && control?.label === "New appointment") &&
           !(
             wrongDay &&
             "target" in checked &&
@@ -403,20 +554,28 @@ export async function agent(body, user, signal) {
       role: "user",
       content:
         "The action would have no effect or was invalid. Choose a different tool or ask for help. Use a numeric target." +
+        guidance +
         hint,
     });
   }
-  if (repeatedSearch) return clarifySearch(repeatedSearch, user.role);
+  if (repeatedSearch) return clarifySearch(repeatedSearch, user.role, details);
+  if (repeatedQuestion)
+    return {
+      action: "ask",
+      message:
+        "I have the phone number and birth date. Should I continue with the registration?",
+    };
   if (
     screen.controls.some(
       (c) =>
         c.required &&
         !c.value &&
-        ["Phone number", "Date of birth"].includes(c.label),
+        patientFields.has(c.label) &&
+        !details[patientFields.get(c.label)],
     ) &&
     screen.controls.some((c) => c.label === "Full name" && c.value)
   )
-    return askForFields(screen);
+    return askForFields(screen, details);
   reject(
     "NVIDIA returned an invalid action. Please rephrase your request.",
     502,
