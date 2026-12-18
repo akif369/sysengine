@@ -284,7 +284,7 @@ export function Account({ user, demo, audit }: Row) {
           <h3>
             {user.name} · {user.role}
           </h3>
-          <button onClick={() => leave("logout")} disabled={busy}>
+          <button data-human="" onClick={() => leave("logout")} disabled={busy}>
             <LogOut />
             Sign out
           </button>
@@ -351,6 +351,7 @@ export function Account({ user, demo, audit }: Row) {
             </h3>
             <div className="search">
               <input
+                aria-label="Filter activity"
                 placeholder="Filter activity…"
                 value={text}
                 onChange={(e) => setText(e.target.value)}

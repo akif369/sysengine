@@ -21,7 +21,7 @@ try {
     await page.goto(base);
     await page.getByRole("button", { name: "Toggle assistant" }).click();
     const picker = page.getByLabel("Assistant model");
-    assert.equal(await picker.inputValue(), claude);
+    await picker.selectOption(claude);
     await page.getByText(/Chats go to Anthropic/).waitFor();
     const requests = [];
     page.on("request", (req) => {

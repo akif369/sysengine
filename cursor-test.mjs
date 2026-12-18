@@ -1,8 +1,14 @@
 // Live browser test. Synthetic messages, no form submissions or record changes.
-import { claude, lightning } from "./app/models.mjs";
+import { claude } from "./app/models.mjs";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import { guideTargets } from "./app/workflow.mjs";
+
+if (!process.argv.includes("--claude")) {
+  process.argv.push("--live", "--cursor");
+  await import("./agent-test.mjs");
+  process.exit(0);
+}
 
 const browser = await chromium.launch({ channel: "chrome" });
 const base = process.env.CRM_TEST_URL || "http://localhost:3000";
@@ -25,9 +31,7 @@ try {
   await api("login", { name: "Anika Rao", password: "demo1234" });
   await page.goto(base, { timeout: 60000 });
   await page.getByRole("button", { name: "Toggle assistant" }).click();
-  await page
-    .getByLabel("Assistant model")
-    .selectOption(process.argv.includes("--claude") ? claude : lightning);
+  await page.getByLabel("Assistant model").selectOption(claude);
   const send = async (text) => {
     const model = page.waitForResponse(
       (r) => r.url().endsWith("/api/parse") && r.ok(),

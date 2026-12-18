@@ -33,7 +33,10 @@ try {
     )
   );
   const click = async (t) =>
-    page.getByRole("button", { name: t, exact: true }).click();
+    page
+      .locator(".dialog")
+      .getByRole("button", { name: t, exact: true })
+      .click();
   async function draft() {
     await page.fill(
       "textarea",
@@ -63,7 +66,10 @@ try {
   await page.fill("#approval-phrase", "confirm");
   await click("Confirm and save");
   // Cleo fills the linked booking and opens the review on its own.
-  await page.locator(".dialog").getByText("2:00 PM").waitFor();
+  await page
+    .locator(".dialog strong")
+    .filter({ hasText: /^2:00 PM$/ })
+    .waitFor();
   assert.ok((await page.locator(".dialog").innerText()).includes(day));
   await page.locator("#field-review:enabled").waitFor();
   await click("Confirm and save");

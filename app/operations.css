@@ -832,3 +832,45 @@ summary:focus-visible {
     animation: none;
   }
 }
+.agent-actions {
+  margin: 10px 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+.agent-actions ol {
+  margin: 6px 0 0;
+  padding-left: 24px;
+}
+.agent-actions li::marker {
+  color: var(--blue-text);
+}
+.agent-dock {
+  position: fixed;
+  z-index: 24;
+  left: 50%;
+  bottom: max(12px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  width: min(420px, 95vw);
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: white;
+  border: 1px solid var(--line);
+  box-shadow: 0 6px 24px #18244430;
+  border-radius: 14px;
+  font-size: 13px;
+}
+.agent-dock span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-dock svg {
+  color: var(--blue-text);
+}
+.shell:has(.agent-dock) .shade {
+  padding-bottom: 90px;
+}

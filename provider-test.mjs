@@ -19,7 +19,8 @@ test("Claude contract, validated CRM actions and provider isolation", async (t) 
   process.env.CRM_LOCAL_ONLY = "false";
   delete process.env.NVIDIA_MODEL;
   const { model, models, extract } = await import("./extract.mjs");
-  assert.equal(model, claude);
+  assert.equal(model, lightning);
+  const asClaude = (body, actor) => extract({ ...body, model: claude }, actor);
   assert.deepEqual(models, [claude, lightning, bolt]);
   let reply = completed(chat);
   const calls = [];
@@ -29,7 +30,7 @@ test("Claude contract, validated CRM actions and provider isolation", async (t) 
   });
   const message = "hi";
   const history = [{ question: "Earlier", answer: "Answer" }];
-  assert.deepEqual(await extract({ message, history }, user), chat);
+  assert.deepEqual(await asClaude({ message, history }, user), chat);
   const first = calls[0];
   assert.equal(first.url, "https://api.anthropic.com/v1/messages");
   assert.equal(first.redirect, "error");
@@ -56,7 +57,7 @@ test("Claude contract, validated CRM actions and provider isolation", async (t) 
     booked: 5,
   };
   reply = completed({ reply: "Seven slots remain." });
-  assert.deepEqual(await extract({ message: "How many?", result }, user), {
+  assert.deepEqual(await asClaude({ message: "How many?", result }, user), {
     reply: "Seven slots remain.",
   });
   assert.match(calls.at(-1).body.system, /"open":7/);
@@ -65,16 +66,16 @@ test("Claude contract, validated CRM actions and provider isolation", async (t) 
   ]);
   const search = { intent: "Search", target: "DoctorSearch", query: "hello" };
   reply = completed(search);
-  assert.deepEqual(await extract({ message: "type hello" }, user), search);
+  assert.deepEqual(await asClaude({ message: "type hello" }, user), search);
   reply = completed(search);
-  await assert.rejects(extract({ message: "type something else" }, user), {
+  await assert.rejects(asClaude({ message: "type something else" }, user), {
     publicStatus: 502,
   });
   reply = completed({
     intent: "Guide",
     steps: [{ target: "AddStaff", tip: "Create an account" }],
   });
-  await assert.rejects(extract({ message: "walk me through" }, user), {
+  await assert.rejects(asClaude({ message: "walk me through" }, user), {
     publicStatus: 502,
   });
   reply = completed({
@@ -83,29 +84,29 @@ test("Claude contract, validated CRM actions and provider isolation", async (t) 
     phone: "0000000000",
     phrase: "CONFIRM",
   });
-  assert.deepEqual(await extract({ message: "register Test" }, user), {
+  assert.deepEqual(await asClaude({ message: "register Test" }, user), {
     intent: "Patient",
     name: "Test",
   });
   const before = calls.length;
   await assert.rejects(
-    extract({ message: "sk-ant-fake-test-credential" }, user),
+    asClaude({ message: "sk-ant-fake-test-credential" }, user),
     { publicStatus: 400 },
   );
   await assert.rejects(extract({ message, model: "unknown" }, user));
   await assert.rejects(
-    extract({ message, result: { ...result, records: ["private"] } }, user),
+    asClaude({ message, result: { ...result, records: ["private"] } }, user),
   );
   assert.equal(calls.length, before);
   reply = Response.json({ stop_reason: "max_tokens", content: [] });
-  await assert.rejects(extract({ message }, user), { publicStatus: 502 });
+  await assert.rejects(asClaude({ message }, user), { publicStatus: 502 });
   reply = Response.json({ stop_reason: "refusal", content: [] });
-  await assert.rejects(extract({ message }, user), { publicStatus: 422 });
+  await assert.rejects(asClaude({ message }, user), { publicStatus: 422 });
   reply = Response.json(
     { error: { message: "Your credit balance is too low." } },
     { status: 400 },
   );
-  await assert.rejects(extract({ message }, user), { publicStatus: 402 });
+  await assert.rejects(asClaude({ message }, user), { publicStatus: 402 });
   assert.ok(calls.every((c) => c.url === first.url));
   reply = Response.json({
     choices: [
@@ -131,4 +132,97 @@ test("Claude contract, validated CRM actions and provider isolation", async (t) 
   assert.deepEqual(local.models, []);
   await assert.rejects(local.extract({ message }, user), { publicStatus: 503 });
   assert.equal(calls.length, before + 4);
+});
+
+test("NVIDIA screen tools validate the target, value, privacy and model", async (t) => {
+  process.env.NVIDIA_API_KEY = "fixture-n";
+  process.env.CRM_LOCAL_ONLY = "false";
+  const { agent } = await import("./agent.mjs");
+  const signal = new AbortController().signal;
+  const screen = {
+    page: "Patients",
+    text: "New patient",
+    controls: [
+      { id: 1, kind: "text", label: "Phone number", required: true, value: "" },
+      {
+        id: 2,
+        kind: "date",
+        label: "Date of birth",
+        required: true,
+        value: "",
+      },
+      { id: 3, kind: "human", label: "Create account" },
+      { id: 4, kind: "button", label: "Review details" },
+    ],
+  };
+  const body = {
+    model: lightning,
+    screen,
+    history: [],
+    steps: [],
+    message: "Register a new patient",
+  };
+  let action;
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, opts) => {
+    assert.equal(url, "https://integrate.api.nvidia.com/v1/chat/completions");
+    assert.equal(opts.headers.Authorization, "Bearer fixture-n");
+    calls.push(JSON.parse(opts.body));
+    return Response.json({
+      choices: [
+        { finish_reason: "stop", message: { content: JSON.stringify(action) } },
+      ],
+    });
+  });
+  const run = (more = {}) =>
+    agent({ ...body, ...more }, { id: 4, role: "Receptionist" }, signal);
+  await assert.rejects(run({ model: claude }));
+  await assert.rejects(run({ message: "password: never-send-this" }));
+  await assert.rejects(run({ screen: { ...screen, session: "do not send" } }));
+  assert.equal(calls.length, 0);
+  for (action of [
+    { action: "click", target: 3 },
+    { action: "press", target: 3, key: "Enter" },
+    { action: "click", target: 999 },
+    { action: "click", target: 4, script: "untrusted" },
+    { action: "type", target: 4, value: "test" },
+    { action: "confirm" },
+  ]) {
+    await assert.rejects(run(), { publicStatus: 502 });
+  }
+  action = { action: "type", target: 1, value: "0123456789" };
+  assert.equal((await run()).action, "ask");
+  assert.deepEqual(await run({ message: "Phone 0123456789" }), action);
+  action = { action: "type", target: 2, value: "1991-01-02" };
+  assert.equal((await run()).action, "ask");
+  assert.deepEqual(await run({ message: "DOB 1991-01-02" }), action);
+  action = { action: "click", target: 4 };
+  assert.deepEqual(await run(), action);
+  const schedule = {
+    page: "Appointments",
+    text: "New appointment",
+    controls: [
+      {
+        id: 1,
+        kind: "select",
+        label: "Time · IST",
+        value: "",
+        choices: "10:00=10:00 AM | 16:30=4:30 PM",
+      },
+    ],
+  };
+  action = { action: "select", target: 1, value: "10:00" };
+  const booking = { screen: schedule, message: "Book at 10 pm" };
+  assert.equal((await run(booking)).action, "ask");
+  assert.deepEqual(await run({ ...booking, message: "Book at 10 am" }), action);
+  action = { action: "select", target: 1, value: "16:30" };
+  assert.deepEqual(
+    await run({
+      ...booking,
+      taskMessages: ["Book at 10 pm", "4:30 PM instead"],
+      message: "4:30 PM instead",
+    }),
+    action,
+  );
+  assert.ok(calls.every((c) => c.model === lightning));
 });

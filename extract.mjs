@@ -21,10 +21,10 @@ export const models = [
   ...(anthropicKey ? [claude] : []),
   ...(nvidiaKey ? [lightning, bolt] : []),
 ];
-export const model = anthropicKey
-  ? claude
-  : nvidiaKey
-    ? z.enum([lightning, bolt]).parse(process.env.NVIDIA_MODEL || lightning)
+export const model = nvidiaKey
+  ? z.enum([lightning, bolt]).parse(process.env.NVIDIA_MODEL || lightning)
+  : anthropicKey
+    ? claude
     : null;
 
 const forms = z.enum(["Patient", "Appointment", "Follow-up"]);
@@ -243,7 +243,7 @@ const decisionFormat = jsonFormat(
 );
 const replyFormat = jsonFormat(z.object({ reply: z.string() }));
 
-async function generate(selected, system, messages, summary) {
+export async function generate(selected, system, messages, summary, signal) {
   // Only server-configured model IDs pass the request schema. Never retry
   // against another provider, even if its key is also configured.
   const anthropic = selected === claude;
@@ -271,10 +271,11 @@ async function generate(selected, system, messages, summary) {
         response_format: { type: "json_object" },
         messages: [{ role: "system", content: system }, ...messages],
       };
+  const timeout = AbortSignal.timeout(anthropic ? 35000 : 20000);
   const response = await fetch(url, {
     method: "POST",
     redirect: "error",
-    signal: AbortSignal.timeout(anthropic ? 35000 : 20000),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     headers: { ...headers, "Content-Type": "application/json" },
     body: JSON.stringify({ model: selected, ...body }),
   }).catch(() => reject(provider + " is unavailable", 503));

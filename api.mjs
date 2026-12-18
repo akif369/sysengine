@@ -9,6 +9,7 @@ import {
 } from "./auth.mjs";
 import { prepare, confirm, workspace } from "./operations.mjs";
 import { extract, model } from "./extract.mjs";
+import { agent } from "./agent.mjs";
 const app = Fastify({ bodyLimit: 16384 });
 const [install] = await q`select mode from installation`;
 if (install?.mode !== mode) throw Error("Deployment mode mismatch");
@@ -40,12 +41,25 @@ app.get("/health", async () => {
   await q`select 1`;
   return { ok: true };
 });
-app.post("/:method", async (r, s) => {
+app.addHook("preHandler", async (r) => {
   if (
-    r.headers["x-crm"] !== "1" ||
-    r.headers["sec-fetch-site"] === "cross-site"
+    r.method === "POST" &&
+    (r.headers["x-crm"] !== "1" || r.headers["sec-fetch-site"] === "cross-site")
   )
     reject("Invalid request", 403);
+});
+app.post("/agent", { bodyLimit: 256 * 1024 }, async (r, s) => {
+  const { user } = await session(r);
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  s.raw.once("close", abort);
+  try {
+    return await agent(r.body, user, controller.signal);
+  } finally {
+    s.raw.off("close", abort);
+  }
+});
+app.post("/:method", async (r, s) => {
   const b = r.body || {},
     m = r.params.method;
   if (m === "config") return { demo };

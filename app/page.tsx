@@ -27,6 +27,7 @@ import {
   Check,
 } from "lucide-react";
 import { runCursor, WorkspaceCursor, type Mark } from "./workspace-cursor";
+import { useScreenAgent } from "./agent/loop";
 import { shift, wait } from "./agent";
 import type { Topic } from "./assistant";
 import { slots } from "./schedule";
@@ -171,6 +172,7 @@ export default function Home() {
     updateTurn({ reply });
   }
   function newChat() {
+    screen.reset();
     stop();
     context.current = {};
     chatHistory.current = [];
@@ -196,7 +198,7 @@ export default function Home() {
     [error, E] = useState(""),
     [msg, G] = useState(""),
     [cursor, C] = useState<any>(),
-    [busy, F] = useState(false),
+    [localBusy, F] = useState(false),
     [saving, V] = useState(false),
     [next, N] = useState<any>(),
     [ack, K] = useState(false);
@@ -205,6 +207,18 @@ export default function Home() {
   const { register, reset, setValue, watch, handleSubmit, getValues } =
     useForm<Row>();
   const v = watch();
+  const screen = useScreenAgent({
+    state: () => ({
+      db: latestDb.current,
+      review: live.current.review,
+      saving: live.current.saving,
+    }),
+    update: updateTurn,
+    showChat: A,
+    reduce: !!reduce,
+  });
+  const busy = localBusy || screen.running;
+  const nvidia = modelInfo[activeModel]?.provider === "NVIDIA";
   live.current = {
     busy,
     saving,
@@ -300,6 +314,10 @@ export default function Home() {
     F(false);
   }
   function interrupt() {
+    if (screen.current()) {
+      screen.stop();
+      return;
+    }
     stop();
     planAbort.current?.abort();
     M(false);
@@ -339,6 +357,11 @@ export default function Home() {
   }
   function go(i: number) {
     if (saving) return;
+    if (i === 6 && screen.current() && db.user.role === "Admin") {
+      M(false);
+      void requestApproval("ViewAudit", {}, true);
+      return;
+    }
     close();
     showPage(i);
   }
@@ -359,6 +382,7 @@ export default function Home() {
     close(saved);
     setRegistration(undefined);
     T(t);
+    if (screen.current()) setAssisted(true);
     reset({
       ...(t === "Appointment"
         ? { status: "Scheduled", day: db.today }
@@ -385,7 +409,7 @@ export default function Home() {
     if (!el) return;
     el.scrollIntoView({ block: "nearest" });
     el.focus({ preventScroll: true });
-    if (reduce) return;
+    if (reduce || screen.current()) return;
     const rect = el.getBoundingClientRect();
     C({
       x: rect.right - 130,
@@ -461,6 +485,17 @@ export default function Home() {
       (p.phone === v.phone ||
         (p.name.toLowerCase() === v.name?.toLowerCase() && p.dob === v.dob)),
   );
+  const firstName = v.name?.trim().toLowerCase().split(/\s+/)[0];
+  const similar =
+    type === "Patient" && !v.id && firstName?.length >= 3
+      ? patients
+          .filter(
+            (p: Row) =>
+              !duplicates.includes(p) &&
+              p.name.toLowerCase().split(/\s+/)[0] === firstName,
+          )
+          .slice(0, 5)
+      : [];
   const options: Row = {
     doctor: doctors
       .filter((d: Row) => d.active || current?.doctor === d.id)
@@ -638,15 +673,21 @@ export default function Home() {
     edit?: Row,
   ) {
     if (saving || review || type) return;
+    const signal = screen.signal();
     V(true);
     F(false);
     E("");
     try {
-      const snapshot = await api("review", {
-        action,
-        data,
-        assisted: fromChat,
-      });
+      const snapshot = await api(
+        "review",
+        {
+          action,
+          data,
+          assisted: fromChat,
+        },
+        signal,
+      );
+      if (signal?.aborted) return;
       stop();
       pendingEdit.current = edit;
       reset({});
@@ -654,7 +695,7 @@ export default function Home() {
       setPhrase("");
       T(action);
       R(snapshot);
-      if (fromChat)
+      if (fromChat && !screen.current())
         updateTurn({
           tool: "Waiting for approval",
           details:
@@ -664,7 +705,13 @@ export default function Home() {
         });
       if (innerWidth <= 1050) A(false);
     } catch (e: any) {
-      if (fromChat) updateTurn({ reply: e.message, tool: "No action taken" });
+      if (signal?.aborted) return;
+      if (screen.current()) {
+        screen.stop();
+        updateTurn({ reply: e.message, tool: "No action taken" });
+        A(true);
+      } else if (fromChat)
+        updateTurn({ reply: e.message, tool: "No action taken" });
       else throw e;
     } finally {
       V(false);
@@ -674,6 +721,24 @@ export default function Home() {
     const text = input.trim();
     if (!text || busy || saving || review || replacement || modelUnavailable)
       return;
+    if (nvidia) {
+      const withheld = secretPattern.test(text);
+      setThread((old) => [
+        ...old.slice(-19),
+        {
+          question: withheld ? "[Private message withheld]" : text,
+          reply: withheld
+            ? "Keep passwords and keys out of chat. Enter them yourself in the workspace."
+            : undefined,
+        },
+      ]);
+      G("");
+      if (!withheld) {
+        if (type) setAssisted(true);
+        await screen.start(text, activeModel);
+      }
+      return;
+    }
     const hosted = !!activeModel && !choice && !secretPattern.test(text);
     const local = hosted
       ? ""
@@ -963,13 +1028,19 @@ export default function Home() {
     }
   }
   async function submit(data: Row) {
-    if (saving || busy || !ready) return;
+    if (saving || localBusy || !ready) return;
+    const signal = !review ? screen.signal() : undefined;
     V(true);
     stop();
     E("");
     try {
       if (!review) {
-        R(await api("review", { data, action: type, ack, assisted }));
+        const snapshot = await api(
+          "review",
+          { data, action: type, ack, assisted: assisted || screen.current() },
+          signal,
+        );
+        if (!signal?.aborted) R(snapshot);
         return;
       }
       const result = await api("confirm", { key: review.key, phrase });
@@ -1018,7 +1089,13 @@ export default function Home() {
       };
       const saved = receipt[type] || type + " #" + result.id + " saved.";
       draftOutcome.current = "done";
-      if (assisted)
+      if (screen.current()) {
+        if (fresh) screen.saved(saved);
+        else {
+          screen.stop();
+          updateTurn({ reply: saved + " Refresh the workspace to continue." });
+        }
+      } else if (assisted)
         updateTurn({
           reply: saved,
           tool: type === "ViewPatient" ? "Opened patient record" : "Confirmed",
@@ -1041,13 +1118,14 @@ export default function Home() {
       setStateFilter("");
       setDepartment("");
       close(true);
-      if (next) {
+      if (next && !screen.current()) {
         updateTurn({ tool: saved + " Preparing appointment…" });
         P(2);
         open("Appointment", {}, null, true);
         fill("Appointment", { ...next, patient: result.id }, saved + " ");
       }
     } catch (e: any) {
+      if (signal?.aborted) return;
       if (review && (!(e instanceof ApiError) || e.status >= 500)) {
         E(
           "Unable to verify the save. Retry this confirmation before it expires or check the record.",
@@ -1119,7 +1197,7 @@ export default function Home() {
   function cancelDraft() {
     if (saving) return;
     draftOutcome.current = "cancelled";
-    if (assisted)
+    if (assisted && !screen.current())
       updateTurn({
         tool: "Cancelled",
         reply: direct ? "Request cancelled." : "I discarded this draft.",
@@ -1522,9 +1600,15 @@ export default function Home() {
                         <td>
                           <button
                             onClick={() =>
-                              directoryOnly
-                                ? ask("Show history for patient #" + p.id)
-                                : setProfile(p.id)
+                              screen.current()
+                                ? requestApproval(
+                                    "ViewPatient",
+                                    { id: p.id, version: p.version },
+                                    true,
+                                  )
+                                : directoryOnly
+                                  ? ask("Show history for patient #" + p.id)
+                                  : setProfile(p.id)
                             }
                           >
                             <Avatar {...p} />
@@ -1624,7 +1708,9 @@ export default function Home() {
                   staff={staff.filter((u: Row) => matches(u.name, u.role))}
                   user={user}
                   refresh={refresh}
-                  reviewAccess={requestApproval}
+                  reviewAccess={(action: string, data: Row) =>
+                    requestApproval(action, data, screen.current())
+                  }
                 />
               )}
               {page === 6 && <Account {...db} />}
@@ -1641,7 +1727,13 @@ export default function Home() {
               onKeyDown={(event) => {
                 if (event.key === "Escape") cancelDraft();
               }}
-              onSubmit={handleSubmit(submit)}
+              onSubmit={(event) => {
+                if (review && !event.nativeEvent.isTrusted) {
+                  event.preventDefault();
+                  return;
+                }
+                void handleSubmit(submit)(event);
+              }}
             >
               <div className="row">
                 <h2 id="dialog-title">
@@ -1749,32 +1841,36 @@ export default function Home() {
                   )}
                 </label>
               ))}
-              {type === "Patient" && duplicates.length > 0 && !review && (
-                <div>
-                  Possible matches{" "}
-                  {duplicates.map((p: Row) => (
-                    <button
-                      type="button"
-                      key={p.id}
-                      onClick={() => {
-                        open("Appointment", { patient: p.id });
-                        if (next)
-                          fill("Appointment", { ...next, patient: p.id });
-                      }}
-                    >
-                      Book with {p.name} #{p.id}
-                    </button>
-                  ))}
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={ack}
-                      onChange={(e) => K(e.target.checked)}
-                    />{" "}
-                    Different patient
-                  </label>
-                </div>
-              )}
+              {type === "Patient" &&
+                (duplicates.length > 0 || similar.length > 0) &&
+                !review && (
+                  <div role="status">
+                    Possible matches{" "}
+                    {[...duplicates, ...similar].map((p: Row) => (
+                      <button
+                        type="button"
+                        key={p.id}
+                        onClick={() => {
+                          open("Appointment", { patient: p.id });
+                          if (next)
+                            fill("Appointment", { ...next, patient: p.id });
+                        }}
+                      >
+                        Book with {p.name} #{p.id}
+                      </button>
+                    ))}
+                    {duplicates.length > 0 && (
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={ack}
+                          onChange={(e) => K(e.target.checked)}
+                        />{" "}
+                        Different patient
+                      </label>
+                    )}
+                  </div>
+                )}
               {challenge && (
                 <ApprovalBox
                   approval={challenge}
@@ -1799,6 +1895,8 @@ export default function Home() {
                 {(!readOnly || type === "ViewPatient") && (
                   <button
                     id="field-review"
+                    data-review-draft={!review && !direct ? "" : undefined}
+                    data-human={review || direct ? "" : undefined}
                     className={
                       challenge?.word === "DELETE"
                         ? "primary danger"
@@ -1807,7 +1905,7 @@ export default function Home() {
                     disabled={
                       saving ||
                       !ready ||
-                      busy ||
+                      localBusy ||
                       (current && current.version !== v.version)
                     }
                   >
@@ -1902,7 +2000,7 @@ export default function Home() {
                 thread={thread}
                 busy={busy}
                 registration={registration}
-                ask={!type && !saving ? ask : undefined}
+                ask={(!type || nvidia) && !saving ? ask : undefined}
                 confirmation={
                   review && type && !challenge && !direct && !saving
                     ? {
@@ -1922,7 +2020,7 @@ export default function Home() {
               onDismiss={() => setPlan(undefined)}
             />
           )}
-          {busy && (
+          {busy && !challenge && (
             <button className="stop-agent" onClick={interrupt}>
               Stop agent
             </button>
@@ -1965,11 +2063,13 @@ export default function Home() {
                   <select
                     className="model"
                     aria-label="Assistant model"
-                    disabled={busy}
+                    disabled={busy || !!review || saving}
                     value={activeModel}
                     onChange={(e) => {
+                      newChat();
                       chooseModel(e.target.value);
-                      chatHistory.current = [];
+                      setDirectoryOnly(false);
+                      N(null);
                     }}
                   >
                     {modelUnavailable && (
@@ -2005,8 +2105,9 @@ export default function Home() {
             ) : (
               activeModel && (
                 <small className="provider-info">
-                  Chats go to {modelInfo[activeModel].provider}. Use fictional
-                  data only.
+                  {nvidia
+                    ? "NVIDIA sees chat and workspace data, including phone numbers and birth dates. Use fictional data only."
+                    : "Chats go to Anthropic. Use fictional data only."}
                 </small>
               )
             )}
@@ -2029,6 +2130,16 @@ export default function Home() {
         />
       )}
       {mark && <WorkspaceCursor mark={mark} reduce={!!reduce} />}
+      {screen.mark && <WorkspaceCursor mark={screen.mark} reduce={!!reduce} />}
+      {screen.running && (!side || challenge) && (
+        <div className="agent-dock">
+          <Sparkles aria-hidden />
+          <span role="status">{screen.progress}</span>
+          <button className="stop-agent" onClick={interrupt}>
+            Stop agent
+          </button>
+        </div>
+      )}
       {cursor && (
         <motion.div
           className={

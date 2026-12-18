@@ -1,3 +1,4 @@
+export const tomorrowWord = /\bto?m+[oa]+r+[oa]*w+\b|\btmrw?\b|\btomm?\b/i;
 export const transitions = {
   Scheduled: ["Waiting", "Cancelled", "No show"],
   Waiting: ["In consultation", "Cancelled"],

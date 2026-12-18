@@ -35,7 +35,10 @@ export function Timeline({ patient, db, open, back, readOnly }: Row) {
             </small>
           </div>
           {!readOnly && (
-            <button onClick={() => open("Patient", patient)}>
+            <button
+              aria-label={"Edit patient #" + patient.id}
+              onClick={() => open("Patient", patient)}
+            >
               <Pencil />
               Edit
             </button>
@@ -112,6 +115,11 @@ export function Timeline({ patient, db, open, back, readOnly }: Row) {
               </em>
               {!readOnly && (visit || !e.done) && (
                 <button
+                  aria-label={
+                    visit
+                      ? "View appointment #" + e.id
+                      : "Mark done · follow-up #" + e.id
+                  }
                   onClick={() =>
                     visit
                       ? open("Appointment", e)

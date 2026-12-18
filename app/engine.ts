@@ -9,6 +9,8 @@
 // write stops for the signed-in user's confirmation.
 import type { Row } from "./client";
 import { slots } from "./schedule";
+import { tomorrowWord } from "./workflow.mjs";
+export { tomorrowWord };
 
 /* ------------------------------------------------------------------ */
 /* Registries                                                          */
@@ -67,7 +69,6 @@ export const forms: Record<
 /* Tolerant input resolvers                                            */
 /* ------------------------------------------------------------------ */
 
-export const tomorrowWord = /\bto?m+[oa]+r+[oa]*w+\b|\btmrw?\b|\btomm?\b/i;
 export const patientWord = "(?:patient|paitent|pateint|patiant|patint|pt)";
 
 export function clock(slot: string) {

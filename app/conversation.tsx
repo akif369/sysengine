@@ -35,6 +35,7 @@ export type Turn = Partial<
   details?: string;
   destination?: Decision["view"];
   progress?: string;
+  activity?: string[];
   /** Cleo finished the draft and the server review; only the user's confirmation remains. */
   confirm?: boolean;
 };
@@ -347,6 +348,7 @@ export function Conversation({
     const last = end.current?.previousElementSibling;
     if (
       last &&
+      !thread.at(-1)?.activity &&
       last.clientHeight > (end.current?.closest(".chat")?.clientHeight || 0)
     )
       last.scrollIntoView({ block: "start" });
@@ -364,6 +366,7 @@ export function Conversation({
             providerError,
             details,
             progress,
+            activity,
             schedule,
             suggestions,
             options,
@@ -388,6 +391,18 @@ export function Conversation({
                 <small role="status" className="fallback">
                   {providerError}
                 </small>
+              )}
+              {!!activity?.length && (
+                <details className="agent-actions" open={pending}>
+                  <summary>
+                    {activity.length} {activity.length === 1 ? "step" : "steps"}
+                  </summary>
+                  <ol>
+                    {activity.map((step, index) => (
+                      <li key={index}>{step}</li>
+                    ))}
+                  </ol>
+                </details>
               )}
               {pending ? (
                 <Waiting label={progress} />
