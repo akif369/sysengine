@@ -1327,7 +1327,7 @@ export default function Home() {
       const saved = receipt[type] || type + " #" + result.id + " saved.";
       draftOutcome.current = "done";
       if (screen.current()) {
-        if (fresh) screen.saved(saved);
+        if (fresh) screen.saved(saved, type === "Patient" && !review.data.id);
         else {
           screen.stop();
           updateTurn({ reply: saved + " Refresh the workspace to continue." });

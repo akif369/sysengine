@@ -39,6 +39,34 @@ export function birthDate(raw, today) {
   if (iso <= today) return iso;
 }
 
+// Scope validation to one person's words. The screen agent still decides
+// every action. Only a confirmed registration advances the active identity.
+export function registrationSource(text, saved = 0) {
+  if (
+    !/\b(?:register|add|create|onboard)\s+(?:(?:this|these|all|the|following|new|\d+)\s+)*patients?\b/i.test(
+      text,
+    ) ||
+    /\b(?:not|never|don['’]t|avoid)\s+(?:register|add|create|onboard)\b/i.test(
+      text,
+    )
+  )
+    return;
+  const labels = [...text.matchAll(/\b(?:full\s+)?name\s*:[ \t]*/gi)];
+  if (labels.length < 2) return;
+  const label = labels[saved];
+  if (!label) return { complete: true };
+  const source = text.slice(
+    label.index + label[0].length,
+    labels[saved + 1]?.index,
+  );
+  const name = source
+    .split(
+      /[\r\n,;]|\b(?:phone|mobile|contact|dob|date of birth|birthdate|add|register|create)\b/i,
+    )[0]
+    .trim();
+  return { source, name };
+}
+
 // Only user turns in the current task can supply these fields. Never extract
 // numbers from the workspace or the assistant's own questions.
 export function patientDetails(texts, today) {

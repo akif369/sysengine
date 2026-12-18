@@ -4,7 +4,7 @@ import { generate, models } from "./extract.mjs";
 import { nvidiaModels, secretPattern, socialReply } from "./app/models.mjs";
 import { reject } from "./common.mjs";
 import { tomorrowWord } from "./app/workflow.mjs";
-import { patientDetails } from "./app/patient-details.mjs";
+import { patientDetails, registrationSource } from "./app/patient-details.mjs";
 
 const id = z.number().int().positive();
 const message = z.string().trim().min(1).max(1200);
@@ -12,6 +12,7 @@ const request = z.strictObject({
   model: z.enum(nvidiaModels),
   message: message.max(800),
   taskMessages: z.array(message.max(800)).max(6).optional(),
+  registered: z.number().int().min(0).max(40).default(0),
   history: z
     .array(z.strictObject({ question: message, answer: message }))
     .max(6),
@@ -283,7 +284,10 @@ function checkAction(action, screen, userText, details) {
     return;
   if (action.action === "type") {
     if (!["text", "date"].includes(c.kind)) return;
-    const key = patientFields.get(c.label);
+    const key =
+      c.label === "Full name" && details.name
+        ? "name"
+        : patientFields.get(c.label);
     if (key) {
       if (!details[key]) return askForFields(screen, details, c.label);
       // The model chooses the control. The user supplies the exact value.
@@ -303,6 +307,7 @@ export async function agent(body, user, signal) {
     steps,
     patientSearches,
     screen,
+    registered,
     taskMessages = [message],
   } = request.parse(body);
   if (!models.includes(model)) reject("NVIDIA is not configured.", 503);
@@ -326,7 +331,33 @@ export async function agent(body, user, signal) {
   if (++bucket.count > 60)
     reject("Too many steps. Try again in a minute.", 429);
   const date = new Date(now + 330 * 60000).toISOString();
-  const details = patientDetails(taskMessages, date.slice(0, 10));
+  const person = registrationSource(taskMessages[0], registered);
+  if (person?.complete)
+    return {
+      action: "done",
+      message: "Registered " + registered + " patients.",
+    };
+  const details = patientDetails(
+    person ? [person.source, ...taskMessages.slice(1)] : taskMessages,
+    date.slice(0, 10),
+  );
+  if (person) {
+    if (user.role === "Doctor")
+      return { action: "done", message: "Your doctor account is read-only." };
+    if (!person.name)
+      return {
+        action: "ask",
+        message: "Check the missing name and resend the request.",
+      };
+    details.name = person.name;
+    const field = screen.controls.find((c) => c.label === "Full name");
+    if (field?.value && searchKey(field.value) !== searchKey(person.name))
+      return {
+        action: "ask",
+        message:
+          "The open form is for a different person. Please check it before continuing.",
+      };
+  }
   const tomorrow = new Date(Date.parse(date) + 86400000)
     .toISOString()
     .slice(0, 10);
@@ -403,6 +434,13 @@ export async function agent(body, user, signal) {
   )
     return clarifySearch(patientSearches.at(-1), user.role, details);
   const guidance =
+    (person
+      ? "\nRegister one patient at a time using the ordinary Patients > Add patient form. " +
+        registered +
+        " registrations confirmed. Work ONLY on " +
+        JSON.stringify(person.name) +
+        " now. Open Add patient if needed, type their fields, then click Review details. Never skip, mix or repeat people. Pause for possible duplicates. Do not finish until confirmed."
+      : "") +
     (needsSearch
       ? "\nThe user requested an existence check. First use the patients tool with the full patient name from the request. Never pick an unrelated record or assume a patient is missing from a partial list."
       : searchGuidance(patientSearches, screen, user.role)) +
@@ -442,6 +480,16 @@ export async function agent(body, user, signal) {
         proposed.target = Number(proposed.target);
       const result = actionSchema.safeParse(proposed);
       if (result.success) {
+        if (person && result.data.action === "done") {
+          messages.push(
+            { role: "assistant", content: JSON.stringify(result.data) },
+            {
+              role: "user",
+              content: "This patient has not been saved. " + guidance + hint,
+            },
+          );
+          continue;
+        }
         if (
           needsSearch &&
           !["patients", "ask", "done"].includes(result.data.action)

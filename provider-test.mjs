@@ -247,6 +247,32 @@ test("NVIDIA screen tools validate the target, value, privacy and model", async 
   assert.equal((await run(intake)).value, "2004-01-07");
   action = { action: "type", target: 1, value: "000000039" };
   assert.equal((await run(intake)).value, "000000038");
+  const multiple = {
+    message:
+      "Name: Ira Lin\nPhone: 0000000123\nDOB: 15-08-1998\n\n" +
+      "Name: Asha Roy\nPhone: 0000000456\nDOB: 23-04-2001\n\n" +
+      "Name: Jo Day\nPhone: 0000000789\nDOB: 10-12-1999 add this 3 patients",
+  };
+  // The model selects a field. Never let a different person's value leak in.
+  assert.equal((await run(multiple)).value, "0000000123");
+  assert.equal((await run({ ...multiple, registered: 1 })).value, "0000000456");
+  assert.equal((await run({ ...multiple, registered: 2 })).value, "0000000789");
+  action = { action: "type", target: 2, value: "1998-08-15" };
+  assert.equal((await run({ ...multiple, registered: 1 })).value, "2001-04-23");
+  assert.equal((await run({ ...multiple, registered: 2 })).value, "1999-12-10");
+  assert.equal((await run({ ...multiple, registered: 3 })).action, "done");
+  const missing = multiple.message.replace("23-04-2001", "");
+  assert.equal((await run({ message: missing, registered: 1 })).action, "ask");
+  assert.equal(
+    (
+      await run({
+        message: "DOB 25-04-2001",
+        taskMessages: [missing, "DOB 25-04-2001"],
+        registered: 1,
+      })
+    ).value,
+    "2001-04-25",
+  );
   action = { action: "ask", message: "Please provide phone number and DOB." };
   const partial = await run({ message: "Phone 000000038" });
   assert.match(partial.message, /Date of birth/);

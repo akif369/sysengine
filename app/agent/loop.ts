@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, ApiError, type Row } from "../client";
 import { scheduleFor } from "../schedule";
 import { modelInfo } from "../models.mjs";
+import { registrationSource } from "../patient-details.mjs";
 import { recentExchanges, type Exchange } from "../model-turn";
 import type { Turn } from "../conversation";
 import type { Mark } from "../workspace-cursor";
@@ -81,10 +82,11 @@ export function useScreenAgent({ update, state, showChat, reduce }: Events) {
     steps: string[];
     answers: string[];
     queries: string[];
+    registered: number;
   }>(undefined);
   const controller = useRef<AbortController>(null);
   const edited = useRef<WeakSet<EventTarget>>(null);
-  const receipt = useRef("");
+  const receipt = useRef<{ text: string; newPatient: boolean }>(null);
   const [running, setRunning] = useState(false);
   const [mark, setMark] = useState<Mark>();
   const [progress, setProgress] = useState("");
@@ -166,20 +168,23 @@ export function useScreenAgent({ update, state, showChat, reduce }: Events) {
       patient && !/\b(?:and|then|for|with|book|schedule)\b/i.test(patient)
         ? patient
         : undefined;
-    if (selection || destination) reset();
+    if (selection || destination || registrationSource(message)) reset();
     const task = new AbortController();
     const { signal } = task;
     controller.current = task;
     edited.current = new WeakSet();
     let agentFocus: HTMLElement | undefined;
-    receipt.current = "";
+    receipt.current = null;
     setRunning(true);
     const { steps, answers, queries } = continuation.current ?? {
       steps: [],
       answers: [],
       queries: [],
     };
-    const taskMessages = [...answers, message].slice(-6);
+    let registered = continuation.current?.registered ?? 0;
+    const taskMessages = [...answers, message];
+    const multiple = !!registrationSource(taskMessages[0]);
+    if (taskMessages.length > 6) taskMessages.splice(multiple ? 1 : 0, 1);
     continuation.current = undefined;
     // Keep the question attached to its answer across navigation and follow-ups.
     // Rebuild the results from the refreshed workspace after a confirmed save.
@@ -241,8 +246,15 @@ export function useScreenAgent({ update, state, showChat, reduce }: Events) {
             });
             return;
           }
-          record("Confirmed by user. " + receipt.current);
-          receipt.current = "";
+          record("Confirmed by user. " + receipt.current.text);
+          if (multiple && receipt.current.newPatient) {
+            registered++;
+            // An answer about this person must never fill the next form.
+            taskMessages.splice(1);
+            queries.length = 0;
+            searches = [];
+          }
+          receipt.current = null;
           await pause(100, signal);
         }
         const snapshot = observe(agentFocus);
@@ -267,7 +279,8 @@ export function useScreenAgent({ update, state, showChat, reduce }: Events) {
               "agent",
               {
                 model,
-                message,
+                message: taskMessages.at(-1),
+                ...(registered ? { registered } : {}),
                 history: history.current,
                 taskMessages,
                 patientSearches: searches,
@@ -302,6 +315,7 @@ export function useScreenAgent({ update, state, showChat, reduce }: Events) {
               steps: steps.slice(-12),
               answers: taskMessages,
               queries,
+              registered,
             };
           }
           finish(
@@ -412,8 +426,8 @@ export function useScreenAgent({ update, state, showChat, reduce }: Events) {
     start,
     stop,
     signal: () => controller.current?.signal,
-    saved: (text: string) => {
-      receipt.current = text;
+    saved: (text: string, newPatient: boolean) => {
+      receipt.current = { text, newPatient };
     },
     reset,
     dismissPending,

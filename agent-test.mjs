@@ -148,12 +148,14 @@ try {
           db.patients.unshift({
             ...review.data,
             created: today,
-            id: 21,
+            id: 21 + confirmed,
             version: 1,
           });
         }
         confirmed++;
-        return send({ id: review.action === "Patient" ? 21 : 42 });
+        return send({
+          id: review.action === "Patient" ? db.patients[0].id : 42,
+        });
       }
       assert.equal(path, "agent");
       calls.push(b);
@@ -216,7 +218,72 @@ try {
       .filter({ hasText: "Confirm and save" })
       .click();
   };
-  if (dismiss) {
+  if (process.argv.includes("--sequential")) {
+    const people = [
+      { name: "Ira Lin", phone: "0000000123", dob: "1998-08-15" },
+      { name: "Asha Roy", phone: "0000000456", dob: "2001-04-23" },
+      { name: "Jo Day", phone: "0000000789", dob: "1999-12-10" },
+    ];
+    const request =
+      people
+        .map(
+          ({ name, phone, dob }) =>
+            "Name: " +
+            name +
+            "\nPhone: " +
+            phone +
+            "\nDOB: " +
+            dob.split("-").reverse().join("-"),
+        )
+        .join("\n\n\n") + " add this 3 patients";
+    if (!live) {
+      script.push(step("Patients"));
+      for (const p of people)
+        script.push(
+          step("Add patient"),
+          step("Full name", "type", p.name),
+          step("Phone number", "type", p.phone),
+          step("Date of birth", "type", p.dob),
+          submit,
+        );
+      script.push(done);
+    }
+    if (process.argv.includes("--resume")) {
+      await page.locator("#nav-1").click();
+      await page
+        .getByRole("button", { name: "Add patient", exact: true })
+        .click();
+      await page.fill("#field-name", people[0].name);
+      if (!live) script.splice(0, 3);
+    }
+    await send(request);
+    for (let i = 0; i < people.length; i++) {
+      const approval = page.locator("#approval-phrase");
+      await approval
+        .or(page.locator(".turn .fallback, .turn .tool-note, .turn p"))
+        .first()
+        .waitFor();
+      assert.ok(
+        await approval.isVisible(),
+        await page.locator(".turn").last().innerText(),
+      );
+      assert.equal(await approval.inputValue(), "");
+      assert.deepEqual(review.data, people[i]);
+      assert.equal(review.ack, false);
+      assert.equal(confirmed, i);
+      assert.equal(calls.at(-1).registered ?? 0, i);
+      await approval.fill("CONFIRM");
+      await confirm();
+      await approval.waitFor({ state: "hidden" });
+    }
+    await idle();
+    assert.equal(confirmed, 3);
+    assert.equal(calls.at(-1).registered, 3);
+    assert.equal(await page.locator(".dialog").count(), 0);
+    console.log(
+      "PASS three registrations through separate agent actions and human approvals",
+    );
+  } else if (dismiss) {
     const button = (name) => page.getByRole("button", { name, exact: true });
     const dialog = page.locator(".dialog");
     const field = page.locator("#field-patient");
