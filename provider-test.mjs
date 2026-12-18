@@ -345,3 +345,56 @@ test("NVIDIA screen tools validate the target, value, privacy and model", async 
   book.screen.controls[0].patientId = 21;
   assert.deepEqual(await run(book), action);
 });
+
+test("image analysis accepts bounded JPEGs, strips metadata and never executes returned tools", async (t) => {
+  process.env.NVIDIA_API_KEY = "fixture-n";
+  process.env.CRM_LOCAL_ONLY = "false";
+  const { analyzeImage } = await import("./vision.mjs");
+  const { default: sharp } = await import("sharp");
+  const image = (
+    await sharp({
+      create: { width: 80, height: 48, channels: 3, background: "white" },
+    })
+      .withMetadata()
+      .jpeg()
+      .toBuffer()
+  ).toString("base64");
+  const data = { image, question: "Read this image" };
+  const caller = { id: 19, role: "Receptionist" };
+  let response = { summary: "Plain white image.", request: "" };
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async (url, opts) => {
+    calls++;
+    const { model, messages } = JSON.parse(opts.body);
+    assert.equal(model, superVL);
+    assert.equal(url, "https://integrate.api.nvidia.com/v1/chat/completions");
+    const [question, picture] = messages[1].content;
+    assert.equal(question.text, data.question);
+    assert.equal(picture.type, "image_url");
+    assert.ok(picture.image_url.url.startsWith("data:image/jpeg;base64,"));
+    const clean = Buffer.from(picture.image_url.url.split(",")[1], "base64");
+    assert.equal((await sharp(clean).metadata()).exif, undefined);
+    return Response.json({
+      choices: [
+        {
+          finish_reason: "stop",
+          message: { content: JSON.stringify(response) },
+        },
+      ],
+    });
+  });
+  for (const invalid of [
+    { image: "https://example.com/a.jpg" },
+    { image: "/9j/AAAAAAAA" },
+    { image: "A".repeat(1500001) },
+    { question: "password: do not send" },
+    { model: bolt },
+  ]) {
+    await assert.rejects(analyzeImage({ ...data, ...invalid }, caller));
+  }
+  assert.equal(calls, 0);
+  assert.deepEqual(await analyzeImage(data, caller), response);
+  response = { summary: "image", action: "click", target: 2 };
+  await assert.rejects(analyzeImage(data, caller), { publicStatus: 502 });
+  assert.equal(calls, 2);
+});

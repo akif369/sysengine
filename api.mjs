@@ -10,6 +10,7 @@ import {
 import { prepare, confirm, workspace } from "./operations.mjs";
 import { extract, model } from "./extract.mjs";
 import { agent } from "./agent.mjs";
+import { analyzeImage } from "./vision.mjs";
 const app = Fastify({ bodyLimit: 16384 });
 const [install] = await q`select mode from installation`;
 if (install?.mode !== mode) throw Error("Deployment mode mismatch");
@@ -48,17 +49,21 @@ app.addHook("preHandler", async (r) => {
   )
     reject("Invalid request", 403);
 });
-app.post("/agent", { bodyLimit: 256 * 1024 }, async (r, s) => {
-  const { user } = await session(r);
-  const controller = new AbortController();
-  const abort = () => controller.abort();
-  s.raw.once("close", abort);
-  try {
-    return await agent(r.body, user, controller.signal);
-  } finally {
-    s.raw.off("close", abort);
-  }
-});
+function assistedRequest(handler) {
+  return async (r, s) => {
+    const { user } = await session(r);
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    s.raw.once("close", abort);
+    try {
+      return await handler(r.body, user, controller.signal);
+    } finally {
+      s.raw.off("close", abort);
+    }
+  };
+}
+app.post("/agent", { bodyLimit: 256 * 1024 }, assistedRequest(agent));
+app.post("/vision", { bodyLimit: 1536 * 1024 }, assistedRequest(analyzeImage));
 app.post("/:method", async (r, s) => {
   const b = r.body || {},
     m = r.params.method;

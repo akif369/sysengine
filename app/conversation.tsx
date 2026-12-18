@@ -25,11 +25,14 @@ import type { Decision } from "./assistant";
 import type { Choice } from "./interaction";
 import type { Registration } from "./registration";
 import type { Schedule } from "./schedule";
+import { ImageRequest } from "./vision";
 
 export type Turn = Partial<
   Pick<Decision, "reply" | "suggestions" | "tool" | "schedule" | "options">
 > & {
   question?: string;
+  imageRequest?: string;
+  imageAnalysis?: boolean;
   provider?: string;
   providerError?: string;
   details?: string;
@@ -360,6 +363,8 @@ export function Conversation({
         (
           {
             question,
+            imageRequest,
+            imageAnalysis,
             reply,
             tool,
             provider,
@@ -419,6 +424,9 @@ export function Conversation({
                     </div>
                   )}
                   {reply && <p>{reply}</p>}
+                  {respond && imageRequest && (
+                    <ImageRequest request={imageRequest} run={respond} />
+                  )}
                   {details && <div className="result-details">{details}</div>}
                   {current && confirm && confirmation && (
                     <div
@@ -441,7 +449,7 @@ export function Conversation({
                       </div>
                     </div>
                   )}
-                  {providerError && respond && (
+                  {providerError && !imageAnalysis && respond && (
                     <button
                       className="next-step"
                       onClick={() => respond(question)}

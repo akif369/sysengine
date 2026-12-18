@@ -67,7 +67,9 @@ try {
   await page.keyboard.press("Escape");
   await tip.waitFor({ state: "hidden" });
   await idle();
-  const guide = await send("Walk me through the application using your cursor");
+  const guide = await send(
+    "Use your cursor to point out at least three useful controls across different pages with tooltips.",
+  );
   assert.equal(guide.intent, "Guide");
   assert.ok(guide.steps.length >= 3);
   async function step(index) {

@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import { lightning, bolt, superVL, nvidiaModels } from "./app/models.mjs";
 const base = process.env.CRM_TEST_URL || "http://localhost:3000";
 const live = process.argv.includes("--live");
+const visual = process.argv.includes("--visual");
+let analyses = 0;
 const conditional = process.argv.includes("--conditional");
 const dayFirst = process.argv.includes("--day-first");
 const labeled = process.argv.includes("--labeled");
@@ -86,6 +88,30 @@ try {
     try {
       if (path === "data") return send(db);
       if (path === "discard") return send({});
+      if (path === "vision" && visual) {
+        analyses++;
+        assert.match(b.image, /^\/9j\//);
+        assert.deepEqual(Object.keys(b).sort(), ["image", "question"]);
+        if (live) {
+          const response = await route.fetch({ timeout: 45000 });
+          console.log("Vision", response.status(), await response.json());
+          return route.fulfill({ response });
+        }
+        if (analyses === 3)
+          return send({
+            summary: "The registration card is for Leena Rao.",
+            request:
+              "Register a new patient Leena Rao, phone 0000000038, DOB 1996-04-09.",
+          });
+        return send(
+          analyses === 1
+            ? { summary: "There is one patient.", request: "" }
+            : {
+                summary: "The doctor is Anjali Shah.",
+                request: "Open Doctors and search for Anjali Shah.",
+              },
+        );
+      }
       if (path === "review") {
         assert.equal(b.assisted, true);
         review = b;
@@ -177,7 +203,163 @@ try {
       .filter({ hasText: "Confirm and save" })
       .click();
   };
-  if (live && conditional) {
+  if (visual) {
+    page.setDefaultTimeout(live ? 30000 : 10000);
+    const button = (name) => page.getByRole("button", { name, exact: true });
+    const tip = page.locator(".cleo-tip");
+    const chapter = page.getByLabel("Tour chapter");
+    const shot = async (name) => {
+      if (process.argv.includes("--snapshots"))
+        await page.screenshot({ path: "cache/" + name + ".png" });
+    };
+    await shot("visual-start");
+    await button("Walk me through SysEngine").click();
+    await tip.waitFor();
+    await shot("visual-tour");
+    const count = Number(await tip.locator("progress").getAttribute("max"));
+    assert.ok(count >= 20);
+    for (let i = 1; i <= count; i++) {
+      await tip.locator('progress[value="' + i + '"]').waitFor();
+      assert.ok(await chapter.inputValue());
+      if (i === 2) {
+        await button("Back").click();
+        await tip.locator('progress[value="1"]').waitFor();
+        await button("Next").click();
+        await tip.locator('progress[value="2"]').waitFor();
+      }
+      await tip.locator(".primary").click();
+    }
+    await page.getByText("Walkthrough finished").waitFor();
+    assert.equal(calls.length, 0);
+    console.log("PASS full guided tour", count, "steps");
+    await send("Walk me through booking an appointment");
+    await chapter.waitFor();
+    assert.equal(await chapter.inputValue(), "Appointments");
+    await page.keyboard.press("Escape");
+    await tip.waitFor({ state: "hidden" });
+    await page.locator("#nav-0").click();
+    await button("New chat").click();
+    await button("Screenshot").click();
+    await button("Preview image").waitFor();
+    await button("Preview image").click();
+    await shot("visual-preview");
+    await button("Close preview").click();
+    assert.equal(analyses, 0);
+    await send(
+      "How many patients does the Patients tile show? Answer with the digit.",
+    );
+    await page.getByText("Image analyzed", { exact: true }).waitFor();
+    assert.match(await page.locator(".turn p").last().innerText(), /1|one/i);
+    assert.equal(calls.length, 0);
+    const card = await page.locator(".roster").first().screenshot();
+    await page.locator('input[type="file"]').setInputFiles({
+      name: "doctor.png",
+      mimeType: "image/png",
+      buffer: card,
+    });
+    await button("Preview image").waitFor();
+    await send(
+      "Open Doctors and search for the doctor's full name shown in this image. Omit the Dr. prefix.",
+    );
+    const suggested = page.getByLabel("Suggested action");
+    await suggested.waitFor();
+    assert.match(await suggested.inputValue(), /Anjali Shah/i);
+    assert.equal(calls.length, 0);
+    await shot("visual-action");
+    await button("Run in workspace").click();
+    await page.getByLabel("Search Doctors").waitFor();
+    await idle();
+    assert.match(
+      await page.getByLabel("Search Doctors").inputValue(),
+      /Anjali Shah/i,
+    );
+    assert.equal(confirmed, 0);
+    assert.equal(await page.locator(".dialog").count(), 0);
+    assert.equal(calls.length, 0);
+    console.log("PASS screenshot, image analysis and reviewed action");
+    const input = page.getByLabel("Ask assistant");
+    await input.evaluate(async (el) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 750;
+      canvas.height = 270;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "white";
+      ctx.fillRect(0, 0, 750, 270);
+      ctx.fillStyle = "#173166";
+      ctx.font = "32px Arial";
+      [
+        "Patient registration",
+        "Full name    Leena Rao",
+        "Phone    0000000038",
+        "Date of birth    1996-04-09",
+      ].forEach((text, i) => ctx.fillText(text, 24, 48 + i * 60));
+      const file = new File(
+        [await new Promise((resolve) => canvas.toBlob(resolve))],
+        "card.png",
+        { type: "image/png" },
+      );
+      const clipboardData = new DataTransfer();
+      clipboardData.items.add(file);
+      el.dispatchEvent(
+        new ClipboardEvent("paste", {
+          clipboardData,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    await button("Preview image").waitFor();
+    await send(
+      "Register a new patient with the full name, exact phone number and birth date on this card.",
+    );
+    await suggested.waitFor();
+    const draft = await suggested.inputValue();
+    assert.match(draft, /Leena Rao/i);
+    assert.match(draft, /0000000038/);
+    assert.equal(review, undefined);
+    if (!live)
+      script.push(
+        step("Patients"),
+        step("Add patient"),
+        step("Full name", "type", "Leena Rao"),
+        step("Phone number", "type", "0000000038"),
+        step("Date of birth", "type", "1996-04-09"),
+        submit,
+      );
+    await button("Run in workspace").click();
+    await page.locator("#approval-phrase").waitFor();
+    assert.equal(review.action, "Patient");
+    assert.equal(review.data.name.toLowerCase(), "leena rao");
+    assert.equal(review.data.phone, "0000000038");
+    assert.equal(review.data.dob, "1996-04-09");
+    assert.equal(confirmed, 0);
+    assert.equal(await page.locator("#approval-phrase").inputValue(), "");
+    await page.locator(".stop-agent").click();
+    console.log(
+      "PASS paste, registration from an image and human-only confirmation",
+    );
+    db.user.role = "Doctor";
+    db.user.doctor_id = 3;
+    await page.setViewportSize({ width: 375, height: 760 });
+    await page.reload();
+    await button("Toggle assistant").click();
+    await picker.selectOption("");
+    await send("Walk me through SysEngine");
+    await chapter.waitFor();
+    assert.doesNotMatch(await chapter.innerText(), /Staff|Follow-ups/);
+    await chapter.selectOption("Appointments");
+    await page
+      .locator(".workspace-header h1")
+      .getByText("Appointments")
+      .or(page.getByRole("heading", { name: "Appointments", exact: true }))
+      .first()
+      .waitFor();
+    await chapter.waitFor();
+    await shot("visual-mobile");
+    await button("Close walkthrough").click();
+    await tip.waitFor({ state: "hidden" });
+    console.log("PASS local mobile tour and doctor permissions");
+  } else if (live && conditional) {
     if (!process.argv.includes("--dashboard"))
       await page.locator("#nav-1").click();
     const started = performance.now();

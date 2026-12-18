@@ -57,6 +57,30 @@ export const toolIssues = {
 // Page numbers correspond to the workspace navigation in page.tsx.
 export const guideTargets = {
   Dashboard: [0, ".stats", "Patient, doctor, appointment and waiting counts"],
+  GlobalLookup: [0, ".workspace-header .search", "Workspace search"],
+  Trends: [0, ".trends .range", "Visit trends date range"],
+  Departments: [0, ".dept-widget .range", "Visits by department date range"],
+  Calendar: [0, ".calendar .month-grid", "Calendar and daily schedule"],
+  Roster: [0, ".rota .row", "Doctor availability"],
+  Report: [0, ".report .row", "Today's report"],
+  Notifications: [
+    -1,
+    'button[title="Notifications"]',
+    "Waiting patients and due tasks",
+  ],
+  Settings: [
+    -1,
+    'button[title="Account settings"]',
+    "Account settings and sign out",
+  ],
+  PatientFilters: [1, ".heading .filters", "Filter the patient directory"],
+  VisitFilters: [
+    2,
+    ".heading .filters select",
+    "Filter appointments by department",
+  ],
+  DoctorFilters: [3, ".heading .filters", "Filter the doctor directory"],
+  AddDoctor: [3, ".heading .primary", "Create a doctor account", "admin"],
   Patients: [
     1,
     ".workspace-header h1",

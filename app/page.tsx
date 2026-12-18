@@ -25,7 +25,10 @@ import {
   PanelLeft,
   ClipboardList,
   Check,
+  BookOpen,
 } from "lucide-react";
+import { walkthrough } from "./walkthrough";
+import { useAttachment, ImageTools } from "./vision";
 import { runCursor, WorkspaceCursor, type Mark } from "./workspace-cursor";
 import { useScreenAgent } from "./agent/loop";
 import { shift, wait } from "./agent";
@@ -33,7 +36,7 @@ import type { Topic } from "./assistant";
 import { slots } from "./schedule";
 import { classify, resolveInteraction, type Choice } from "./interaction";
 import type { Registration } from "./registration";
-import { modelInfo, secretPattern, socialReply } from "./models.mjs";
+import { modelInfo, secretPattern, socialReply, superVL } from "./models.mjs";
 import {
   inference,
   inferenceError,
@@ -133,6 +136,7 @@ export default function Home() {
   const [mark, markControl] = useState<Mark>();
   const [activeModel, chooseModel] = useState("");
   const [thread, setThread] = useState<Turn[]>([]);
+  const attachment = useAttachment();
   const [registration, setRegistration] = useState<Registration>();
   const [replacement, setReplacement] = useState<{
     type: string;
@@ -172,6 +176,7 @@ export default function Home() {
     updateTurn({ reply });
   }
   function newChat() {
+    attachment.clear();
     screen.reset();
     stop();
     context.current = {};
@@ -219,6 +224,7 @@ export default function Home() {
   });
   const busy = localBusy || screen.running;
   const nvidia = modelInfo[activeModel]?.provider === "NVIDIA";
+  const vision = nvidia && db?.models?.includes(superVL);
   live.current = {
     busy,
     saving,
@@ -717,11 +723,126 @@ export default function Home() {
       V(false);
     }
   }
+  async function submitChat() {
+    if (
+      busy ||
+      saving ||
+      review ||
+      replacement ||
+      modelUnavailable ||
+      attachment.loading
+    )
+      return;
+    if (!vision || !attachment.image) {
+      if (
+        vision &&
+        /^(?:(?:please|can you|could you)\s+)*(?:capture (?:the |my )?(?:screen|workspace)|(?:take|analy[sz]e) (?:a |the |this )?screenshot)\b/i.test(
+          msg.trim(),
+        )
+      ) {
+        await attachment.prepare();
+        return;
+      }
+      return ask(msg);
+    }
+    const question = msg.trim() || "Explain what is visible in this image.";
+    const withheld = secretPattern.test(question);
+    setThread((old) => [
+      ...old.slice(-19),
+      {
+        question: withheld ? "[Private message withheld]" : question,
+        imageAnalysis: true,
+        progress: "Analyzing image with Super VL…",
+        reply: withheld
+          ? "Keep passwords and keys out of chat. The image was not sent."
+          : undefined,
+      },
+    ]);
+    if (withheld) return;
+    const controller = new AbortController();
+    const key = ++run.current;
+    pending.current = controller;
+    F(true);
+    try {
+      const result = await api(
+        "vision",
+        { question, image: attachment.image.split(",")[1] },
+        controller.signal,
+      );
+      if (key !== run.current) return;
+      updateTurn({
+        provider: modelInfo[superVL].label,
+        tool: "Image analyzed",
+        reply: result.summary,
+        imageRequest: result.request,
+      });
+      G("");
+      attachment.clear();
+    } catch (error) {
+      if (key === run.current)
+        updateTurn({
+          providerError:
+            error instanceof ApiError
+              ? error.message
+              : "Couldn’t analyze the image. Try sending it again.",
+        });
+    } finally {
+      if (key === run.current) F(false);
+    }
+  }
   async function ask(input: string, choice?: Choice) {
     const text = input.trim();
     if (!text || busy || saving || review || replacement || modelUnavailable)
       return;
-    if (nvidia) {
+    const tour =
+      !choice && !secretPattern.test(text) && walkthrough(text, user.role);
+    if (
+      tour &&
+      (!tour.length ||
+        type ||
+        registration ||
+        document.querySelector(".staff-tools form, .page-6 details[open]"))
+    ) {
+      setThread((old) => [
+        ...old.slice(-19),
+        {
+          question: text,
+          reply: tour.length
+            ? "Finish or cancel the open form before starting a walkthrough."
+            : "That section isn’t available for your role.",
+        },
+      ]);
+      G("");
+      return;
+    }
+    // Run an explicit directory search as a single cursor task. Once the
+    // filter is applied, never let a subsequent step act on a result row.
+    if (nvidia && !choice && !tour && !secretPattern.test(text)) {
+      const search = text.match(
+        /^(?:please )?open (doctors|patients|staff|appointments|visit queue|follow-ups) and search for ["“]?([^"\n”]+?)["”]?[.!]?$/i,
+      );
+      if (search && !/\b(?:and|then)\b/i.test(search[2])) {
+        const destination = pages.findIndex(
+          (p) => p.toLowerCase() === search[1].toLowerCase(),
+        );
+        if (readOnly && [4, 5].includes(destination)) {
+          setThread((old) => [
+            ...old.slice(-19),
+            {
+              question: text,
+              reply: "That directory isn’t available for your role.",
+            },
+          ]);
+          G("");
+          return;
+        }
+        choice = {
+          kind: "view",
+          view: { page: destination, search: search[2] },
+        };
+      }
+    }
+    if (nvidia && !tour && choice?.kind !== "view") {
       const withheld = secretPattern.test(text);
       const reply = withheld
         ? "Keep passwords and keys out of chat. Enter them yourself in the workspace."
@@ -740,16 +861,19 @@ export default function Home() {
       }
       return;
     }
-    const hosted = !!activeModel && !choice && !secretPattern.test(text);
-    const local = hosted
-      ? ""
-      : choice?.kind === "check"
-        ? choice.tab === "open"
-          ? "Availability"
-          : "Appointments"
-        : choice
-          ? ""
-          : classify(text, context.current, type, !!registration);
+    const hosted =
+      !tour && !!activeModel && !choice && !secretPattern.test(text);
+    const local = tour
+      ? "Guide"
+      : hosted
+        ? ""
+        : choice?.kind === "check"
+          ? choice.tab === "open"
+            ? "Availability"
+            : "Appointments"
+          : choice
+            ? ""
+            : classify(text, context.current, type, !!registration);
 
     const progress =
       choice?.kind === "book" || local === "Availability"
@@ -775,7 +899,11 @@ export default function Home() {
     F(true);
     try {
       // A picked record refines the existing tool call locally. Keep its label private.
-      let model: Row = choice?.kind === "select" ? choice.decision : {};
+      let model: Row = tour
+        ? { intent: "Guide", steps: tour }
+        : choice?.kind === "select"
+          ? choice.decision
+          : {};
       const payload = {
         message: text,
         model: activeModel,
@@ -828,6 +956,7 @@ export default function Home() {
         "Hold",
       ].includes(intent);
       const currentDb =
+        tour ||
         conversational ||
         type ||
         choice?.kind === "cancel" ||
@@ -935,7 +1064,7 @@ export default function Home() {
             navigate: (dest) => {
               showPage(dest.page);
               if (result.account) setStaffRequest({ ...result.account });
-              setDirectoryOnly(dest.page === 1);
+              setDirectoryOnly(!tour && !nvidia && dest.page === 1);
               B(dest.day || currentDb.today);
               setScope(dest.scope || "Open");
               setQueueFilter(dest.queue || "All");
@@ -947,7 +1076,8 @@ export default function Home() {
             updateTurn({
               tool: done ? "Walkthrough finished" : "Walkthrough closed",
               details: done ? notes : undefined,
-              provider: done ? modelInfo[activeModel].label : undefined,
+              provider:
+                done && !tour ? modelInfo[activeModel]?.label : undefined,
             });
             if (done)
               chatHistory.current = recentExchanges([
@@ -1932,6 +2062,14 @@ export default function Home() {
             <Sparkles />
             AI Assistant
             <div className="grow" />
+            <button
+              aria-label="Start guided tour"
+              title="Walk me through SysEngine"
+              disabled={busy || saving || !!review}
+              onClick={() => ask("Walk me through SysEngine")}
+            >
+              <BookOpen />
+            </button>
             {thread.length > 0 && (
               <button
                 title="New chat"
@@ -1971,6 +2109,13 @@ export default function Home() {
                     ? "I can check your schedule, queue and patient history."
                     : "I can check records, prepare changes and help you manage the day."}
                 </p>
+                <button
+                  className="suggest tour-start"
+                  disabled={busy || saving || !!review}
+                  onClick={() => ask("Walk me through SysEngine")}
+                >
+                  <BookOpen /> Walk me through SysEngine <ArrowUpRight />
+                </button>
                 {(readOnly
                   ? [
                       "Show my patients",
@@ -2002,7 +2147,11 @@ export default function Home() {
                 thread={thread}
                 busy={busy}
                 registration={registration}
-                ask={(!type || nvidia) && !saving ? ask : undefined}
+                ask={
+                  (!type || nvidia) && !saving && !review && !attachment.image
+                    ? ask
+                    : undefined
+                }
                 confirmation={
                   review && type && !challenge && !direct && !saving
                     ? {
@@ -2031,19 +2180,34 @@ export default function Home() {
             className="composer"
             onSubmit={(e) => {
               e.preventDefault();
-              ask(msg);
+              void submitChat();
             }}
           >
+            {vision && (
+              <ImageTools
+                attachment={attachment}
+                disabled={busy || saving || !!review}
+              />
+            )}
             <textarea
               aria-label="Ask assistant"
-              disabled={!!review || saving}
+              disabled={!!review || saving || (busy && !!attachment.image)}
+              onPaste={(e) => {
+                const file = e.clipboardData.files[0];
+                if (vision && file && !busy && !saving && !review) {
+                  e.preventDefault();
+                  void attachment.prepare(file);
+                }
+              }}
               maxLength={800}
               placeholder={
                 review
                   ? "Review the request to continue"
-                  : registration
-                    ? "Enter patient details…"
-                    : "Ask anything…"
+                  : vision && attachment.image
+                    ? "Ask about this image or describe a task…"
+                    : registration
+                      ? "Enter patient details…"
+                      : "Ask anything…"
               }
               value={msg}
               onChange={(e) => G(e.target.value)}
@@ -2054,7 +2218,7 @@ export default function Home() {
                   !e.nativeEvent.isComposing
                 ) {
                   e.preventDefault();
-                  ask(msg);
+                  void submitChat();
                 }
               }}
             />
@@ -2093,7 +2257,12 @@ export default function Home() {
               <button
                 className="primary"
                 disabled={
-                  busy || saving || !!review || modelUnavailable || !msg.trim()
+                  busy ||
+                  saving ||
+                  !!review ||
+                  modelUnavailable ||
+                  attachment.loading ||
+                  (!msg.trim() && !(vision && attachment.image))
                 }
                 aria-label="Send"
               >

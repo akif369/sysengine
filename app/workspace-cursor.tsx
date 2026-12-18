@@ -6,8 +6,13 @@ import { wait } from "./agent";
 import type { Decision } from "./assistant";
 
 type View = NonNullable<Decision["view"]>;
-type Step = { target: keyof typeof guideTargets; tip: string };
+type Step = {
+  target: keyof typeof guideTargets;
+  tip: string;
+  chapter?: string;
+};
 type Tour = Step & {
+  chapters: Step[];
   index: number;
   count: number;
   choose: (delta: number) => void;
@@ -117,7 +122,10 @@ export async function runCursor({
         signal.removeEventListener("abort", abort);
         resolve(delta);
       };
-      mark({ element, tour: { ...step, index, count: steps.length, choose } });
+      mark({
+        element,
+        tour: { ...step, chapters: steps, index, count: steps.length, choose },
+      });
     });
     signal.throwIfAborted();
     if (!delta) return false;
@@ -219,6 +227,31 @@ export function WorkspaceCursor({
               <X />
             </button>
           </div>
+          {tour.chapter && (
+            <>
+              <progress
+                aria-label="Walkthrough progress"
+                value={tour.index + 1}
+                max={tour.count}
+              />
+              <select
+                aria-label="Tour chapter"
+                value={tour.chapter}
+                onChange={(e) => {
+                  const i = tour.chapters.findIndex(
+                    (s) => s.chapter === e.target.value,
+                  );
+                  if (i >= 0 && i !== tour.index) tour.choose(i - tour.index);
+                }}
+              >
+                {[...new Set(tour.chapters.map((s) => s.chapter))].map(
+                  (name) => (
+                    <option key={name}>{name}</option>
+                  ),
+                )}
+              </select>
+            </>
+          )}
           <p id="cleo-instruction" aria-live="polite">
             {tour.tip}
           </p>

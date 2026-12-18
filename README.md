@@ -19,6 +19,18 @@ Administrators can create and disable accounts under Staff. A doctor account als
 
 Choose **Open assistant** in the sidebar or the sparkle button in the header and say “hi” for a conversational greeting. Questions stay in chat. “Open appointments” takes you to the schedule, and “Open appointments and tell me how many are booked today” does both.
 
+### Guided walkthroughs
+
+Choose **Walk me through SysEngine** in a new chat or the book icon in the assistant header. Type “Walk me through booking an appointment” for a shorter lesson. The chapter menu jumps between topics. Use **Back**, **Next** and **Finish**, or press Escape to leave. Cleo points at real controls without submitting forms. The built-in tour runs locally in every model mode and only includes sections available to your role. Finish open drafts before starting.
+
+### Screenshots and images
+
+With an NVIDIA model selected, choose **Screenshot** to capture the visible SysEngine workspace without the assistant sidebar. You can also paste into the message box or choose **Attach image** for a PNG, JPEG or WebP up to 10 MB. Click the thumbnail to check it, or remove it with the × button. Use fictional data only. Check for private details and credentials before sending.
+
+Ask “How many patients are waiting?” or “Find the doctor shown on this card in Doctors.” **Send** passes the image and your question to NVIDIA Super VL through the authenticated `/api/vision` endpoint, even when Lightning or Bolt is selected. The app does not save images in the database. The server re-encodes images without metadata and limits analysis to 10 requests per minute per signed-in user per process.
+
+If Cleo suggests an action, verify the names, numbers and dates, edit the request as needed, then choose **Run in workspace**. The usual role restrictions and confirmation steps still apply. Image text alone cannot launch a workspace action.
+
 ### NVIDIA screen control
 
 Select **NVIDIA · Lightning** and try “Open Doctors and type hello” or “Register Akif Anvar and book with Dr Anjali tomorrow at 10 PM”. Cleo reads the active workspace or dialog, chooses one action, and reads the result before choosing again. It can click, type, select, press common keys, scroll, point, and look up patients or availability within your role. This is an in-app cursor. It cannot control the operating system, other tabs, the clipboard or arbitrary websites.
@@ -29,7 +41,7 @@ The browser sends a bounded description of visible controls, field values, optio
 
 ### Other modes
 
-With Claude, try “Open Doctors and type hello”, “Show me your cursor” or “Walk me through the application”. The model chooses a search field or a sequence of controls available to your role and writes each tooltip. The hand moves between actual controls. Use **Next**, **Back** and **Finish** at your own pace. Press **Escape**, click **Stop agent** or interact with the workspace to take over. Search changes the visible filter. Walkthrough steps can navigate and highlight controls without submitting forms or opening patient histories. Reduced motion skips the movement and types the whole filter at once.
+With Claude, try “Open Doctors and type hello” or “Show me your cursor”. The model can choose a search field or point to controls available to your role. Reduced motion skips the movement and types the whole filter at once.
 
 Ask “How many appointments are available tomorrow?” to compare **Booked** and **Available** in chat. Availability counts future half-hour slots per active doctor in hospital time. Two doctors free at the same time count as two slots. Select a doctor and time to start a draft. Cleo rechecks the slot first. A draft does not reserve a slot.
 
@@ -109,6 +121,8 @@ The suite checks assistant drafts, cancellation, conflicts, role restrictions, d
 Run `node --test provider-test.mjs` for offline provider checks. With a funded Anthropic key and the demo running, `node claude-test.mjs` sends a single greeting, selects Claude and verifies that the reply came from the API. Insufficient credits produce a nonzero exit even if the billing notice works. Run `node cursor-test.mjs --claude` for the live Claude search and walkthrough checks. Live checks use API credits.
 
 Run `node agent-test.mjs --super-vl` for browser checks with simulated responses. For an optional live Super VL registration check, use `node agent-test.mjs --live --super-vl` against the NVIDIA-enabled demo. Run `node nvidia-test.mjs` to check all three NVIDIA models. These live tests use API quota, fictional workspace data and simulated saves.
+
+Run `node agent-test.mjs --visual` for walkthrough, screenshot, upload, paste, search and registration checks with simulated responses. Add `--live --super-vl` for the live image and agent calls on fictional data.
 
 To check registration followed by booking from the dashboard, run `node agent-test.mjs --live --conditional --dashboard --day-first --bolt`. Substitute `--lightning` or `--super-vl` to compare models. The default reply contains a number and a day-first date. Add `--labeled` for an explicit phone and DOB reply or `--split` for separate replies. The test checks both review forms and reports elapsed time. Allow for the demo's 60 agent requests per minute per user when running several cases.
 
