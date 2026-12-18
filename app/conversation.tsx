@@ -413,7 +413,7 @@ export function Conversation({
                 <Waiting label={progress} />
               ) : (
                 <>
-                  {tool && (
+                  {tool && (current || tool !== "Waiting for your answer") && (
                     <div className="tool-note">
                       {tool === "Waiting for approval" ? (
                         <ShieldCheck />

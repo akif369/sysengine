@@ -36,7 +36,7 @@ function kindOf(el: Control) {
   return "human";
 }
 
-function describe(el: Control, id: number) {
+function describe(el: Control, id: number, agentFocus?: HTMLElement) {
   const kind = kindOf(el);
   const label = clean(
     el.getAttribute("aria-label") ||
@@ -83,7 +83,7 @@ function describe(el: Control, id: number) {
     choices,
     required: (field && el.required) || undefined,
     context: row ? clean(row.innerText).slice(0, 400) : undefined,
-    focused: el === document.activeElement || undefined,
+    focused: el === agentFocus || undefined,
   };
 }
 
@@ -96,7 +96,7 @@ function available(el: Control) {
   );
 }
 
-export function observe() {
+export function observe(agentFocus?: HTMLElement) {
   const scope = roots();
   const elements = scope
     .flatMap((root) =>
@@ -104,7 +104,7 @@ export function observe() {
     )
     .filter(available)
     .slice(0, 180);
-  const controls = elements.map((el, i) => describe(el, i + 1));
+  const controls = elements.map((el, i) => describe(el, i + 1, agentFocus));
   const text = scope
     .map((el) => el.innerText)
     .join("\n")
@@ -116,12 +116,8 @@ export function observe() {
     const el = elements[id - 1];
     if (!el || !available(el) || !roots().some((r) => r.contains(el))) return;
     const original = controls[id - 1];
-    const current = describe(el, id);
-    if (
-      JSON.stringify({ ...current, focused: undefined }) !==
-      JSON.stringify({ ...original, focused: undefined })
-    )
-      return;
+    const current = describe(el, id, agentFocus);
+    if (JSON.stringify(current) !== JSON.stringify(original)) return;
     return { el, control: original };
   }
   return { screen: { page, text, controls }, resolve };

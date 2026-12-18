@@ -78,6 +78,24 @@ const pages = [
   "Settings",
   "Visit queue",
 ];
+// Only whole commands dismiss a draft. "Cancel appointment #42" still
+// goes through the normal record lookup and review flow.
+function dismissal(text: string) {
+  const command = text
+    .toLowerCase()
+    .trim()
+    .replace(/\s+/g, " ")
+    .replace(/[.!?]+$/, "")
+    .replace(/^(?:(?:can|could) you )?(?:please )?/, "")
+    .replace(/ please$/, "");
+  if (/^(?:stop|do nothing|don['’]t do anything)$/.test(command)) return "stop";
+  if (
+    /^(?:close|dismiss|cancel|discard)(?: (?:it|this|(?:the |this )?(?:menu|dialog|modal|popup|pop-up|form|draft|appointment form|new appointment)))?(?:,? (?:and )?(?:stop|do nothing|don['’]t do anything)(?: else)?)?$/.test(
+      command,
+    )
+  )
+    return "close";
+}
 const icons = [
   LayoutDashboard,
   Users,
@@ -175,17 +193,21 @@ export default function Home() {
   function H(reply: string) {
     updateTurn({ reply });
   }
-  function newChat() {
+  function resetTask() {
     attachment.clear();
     screen.reset();
     stop();
     context.current = {};
     chatHistory.current = [];
     G("");
-    setThread([]);
+    N(null);
     setRegistration(undefined);
     planAbort.current?.abort();
     setPlan(undefined);
+  }
+  function newChat() {
+    resetTask();
+    setThread([]);
   }
   const [profile, setProfile] = useState<number>(),
     [scope, setScope] = useState("Open"),
@@ -244,10 +266,18 @@ export default function Home() {
       if (!overlay.matches) M(false);
     };
     overlay.addEventListener("change", dismiss);
-    document.querySelector<HTMLButtonElement>("nav .active")?.focus();
+    // Only a person opening the drawer needs keyboard focus moved into it.
+    const manual = !busy;
+    if (manual)
+      document.querySelector<HTMLButtonElement>("nav .active")?.focus();
     return () => {
       overlay.removeEventListener("change", dismiss);
-      if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+      if (
+        manual &&
+        trigger?.isConnected &&
+        !document.activeElement?.closest("aside")
+      )
+        trigger.focus({ preventScroll: true });
     };
   }, [menu]);
   useEffect(() => {
@@ -338,7 +368,17 @@ export default function Home() {
       if (e.key === "Escape") interrupt();
     }
     function manual(e: PointerEvent) {
-      if (!(e.target as Element).closest(".cleo-tip, .stop-agent")) interrupt();
+      const el = e.target;
+      if (
+        !(el instanceof Element) ||
+        el.closest("aside, .cleo-tip, .stop-agent, .ai-icon, .cleo-launch")
+      )
+        return;
+      if (
+        mark.tour ||
+        el.closest("button,.search,.page-2 tbody tr,.page-7 tbody tr")
+      )
+        interrupt();
     }
     document.addEventListener("keydown", escape);
     document.addEventListener("pointerdown", manual, true);
@@ -346,9 +386,10 @@ export default function Home() {
       document.removeEventListener("keydown", escape);
       document.removeEventListener("pointerdown", manual, true);
     };
-  }, [!!mark]);
+  }, [!!mark, !!mark?.tour]);
   useEffect(() => () => pending.current?.abort(), []);
   function close(saved = false) {
+    if (!saved && !screen.current()) screen.dismissPending();
     stop();
     setReplacement(undefined);
     pendingEdit.current = undefined;
@@ -398,7 +439,7 @@ export default function Home() {
       ...row,
     });
     N(follow);
-    if (innerWidth <= 1050) A(false);
+    if (innerWidth <= 1050 && !screen.current()) A(false);
   }
   const direct = [
     "ViewPatient",
@@ -408,6 +449,9 @@ export default function Home() {
     "Access",
   ].includes(type);
   const challenge = review?.approval;
+  useEffect(() => {
+    if (review && innerWidth <= 1050) A(false);
+  }, [review]);
   const ready = !challenge || phrase.trim().toUpperCase() === challenge.word;
   useEffect(() => {
     if (!challenge) return;
@@ -632,7 +676,6 @@ export default function Home() {
         const button = document.getElementById("field-review");
         if (button && !snapshot.approval) {
           button.scrollIntoView({ block: "nearest" });
-          button.focus({ preventScroll: true });
           const rect = button.getBoundingClientRect();
           C({
             x: rect.x + Math.min(rect.width * 0.68, 200),
@@ -723,16 +766,44 @@ export default function Home() {
       V(false);
     }
   }
+  const command = dismissal(msg);
+  const canSend =
+    !saving &&
+    !challenge &&
+    !replacement &&
+    (!!command ||
+      (!busy &&
+        !review &&
+        !modelUnavailable &&
+        !attachment.loading &&
+        (!!msg.trim() || (vision && !!attachment.image))));
   async function submitChat() {
-    if (
-      busy ||
-      saving ||
-      review ||
-      replacement ||
-      modelUnavailable ||
-      attachment.loading
-    )
+    if (!canSend) return;
+    // Interrupt even an in-flight model request. A queued screenshot is
+    // cleared locally before it can turn a dismissal into an image question.
+    if (command) {
+      const question = msg.trim();
+      if (localBusy) updateTurn({ reply: "Stopped.", tool: undefined });
+      resetTask();
+      const closing = command === "close";
+      if (closing) {
+        M(false);
+        if (type) {
+          draftOutcome.current = "cancelled";
+          close();
+        }
+      }
+      const reply =
+        closing && type
+          ? "Closed the form without saving."
+          : closing && menu
+            ? "Closed the menu."
+            : registration
+              ? "Registration cancelled. Nothing was saved."
+              : "Stopped. I won’t take any further action.";
+      setThread((old) => [...old.slice(-19), { question, reply }]);
       return;
+    }
     if (!vision || !attachment.image) {
       if (
         vision &&
@@ -743,6 +814,7 @@ export default function Home() {
         await attachment.prepare();
         return;
       }
+      if (msg.trim()) G("");
       return ask(msg);
     }
     const question = msg.trim() || "Explain what is visible in this image.";
@@ -759,6 +831,7 @@ export default function Home() {
       },
     ]);
     if (withheld) return;
+    G("");
     const controller = new AbortController();
     const key = ++run.current;
     pending.current = controller;
@@ -776,16 +849,17 @@ export default function Home() {
         reply: result.summary,
         imageRequest: result.request,
       });
-      G("");
       attachment.clear();
     } catch (error) {
-      if (key === run.current)
+      if (key === run.current) {
+        G((draft) => draft || msg);
         updateTurn({
           providerError:
             error instanceof ApiError
               ? error.message
               : "Couldn’t analyze the image. Try sending it again.",
         });
+      }
     } finally {
       if (key === run.current) F(false);
     }
@@ -812,16 +886,51 @@ export default function Home() {
             : "That section isn’t available for your role.",
         },
       ]);
-      G("");
       return;
     }
-    // Run an explicit directory search as a single cursor task. Once the
-    // filter is applied, never let a subsequent step act on a result row.
+    // A tab change starts a new task. Only an untouched appointment form
+    // may be dismissed without the user explicitly asking to discard it.
+    let navigation: string | undefined;
     if (nvidia && !choice && !tour && !secretPattern.test(text)) {
+      const tab = text
+        .match(
+          /^(?:please\s+)?(?:open|go to|switch to)\s+(?:the\s+)?(.+?)(?:\s+(?:tab|page))?[.!]?$/i,
+        )?.[1]
+        .toLowerCase();
+      if (pages.some((p) => p.toLowerCase() === tab)) {
+        navigation = tab;
+        if (type) {
+          if (
+            type === "Appointment" &&
+            !v.id &&
+            !v.patient &&
+            !v.doctor &&
+            !v.slot &&
+            v.day === db.today &&
+            !next
+          ) {
+            close();
+          } else {
+            screen.dismissPending();
+            setThread((old) => [
+              ...old.slice(-19),
+              {
+                question: text,
+                reply:
+                  "I kept your draft open. Finish it or say “close” to discard it before switching tabs.",
+              },
+            ]);
+            return;
+          }
+        }
+      }
+      // Run a directory search as a single cursor task. Once the filter
+      // is applied, never let a subsequent step act on a result row.
       const search = text.match(
         /^(?:please )?open (doctors|patients|staff|appointments|visit queue|follow-ups) and search for ["“]?([^"\n”]+?)["”]?[.!]?$/i,
       );
       if (search && !/\b(?:and|then)\b/i.test(search[2])) {
+        screen.dismissPending();
         const destination = pages.findIndex(
           (p) => p.toLowerCase() === search[1].toLowerCase(),
         );
@@ -833,7 +942,6 @@ export default function Home() {
               reply: "That directory isn’t available for your role.",
             },
           ]);
-          G("");
           return;
         }
         choice = {
@@ -854,10 +962,9 @@ export default function Home() {
           reply,
         },
       ]);
-      G("");
       if (!reply) {
-        if (type) setAssisted(true);
-        await screen.start(text, activeModel);
+        if (type && !navigation) setAssisted(true);
+        await screen.start(text, activeModel, navigation);
       }
       return;
     }
@@ -887,7 +994,6 @@ export default function Home() {
       ? "[Private message withheld]"
       : text;
     setThread((old) => [...old.slice(-19), { question, progress }]);
-    G("");
     E("");
     if (type === "Complete" && !hosted) {
       H("Review the follow-up in the open dialog.");
@@ -1048,7 +1154,7 @@ export default function Home() {
           H("Finish or cancel the open draft before navigating.");
           return;
         }
-        if (innerWidth <= 1050) A(false);
+        if (innerWidth <= 1050 && result.steps) A(false);
         try {
           const done = await runCursor({
             page,
@@ -2180,6 +2286,9 @@ export default function Home() {
             className="composer"
             onSubmit={(e) => {
               e.preventDefault();
+              e.currentTarget
+                .querySelector("textarea")
+                ?.focus({ preventScroll: true });
               void submitChat();
             }}
           >
@@ -2191,7 +2300,7 @@ export default function Home() {
             )}
             <textarea
               aria-label="Ask assistant"
-              disabled={!!review || saving || (busy && !!attachment.image)}
+              disabled={!!challenge}
               onPaste={(e) => {
                 const file = e.clipboardData.files[0];
                 if (vision && file && !busy && !saving && !review) {
@@ -2256,14 +2365,10 @@ export default function Home() {
               </small>
               <button
                 className="primary"
-                disabled={
-                  busy ||
-                  saving ||
-                  !!review ||
-                  modelUnavailable ||
-                  attachment.loading ||
-                  (!msg.trim() && !(vision && attachment.image))
-                }
+                onMouseDown={(e) => {
+                  if (e.button === 0) e.preventDefault();
+                }}
+                disabled={!canSend}
                 aria-label="Send"
               >
                 <ArrowUp />

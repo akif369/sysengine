@@ -85,15 +85,19 @@ export async function runCursor({
       const input = box.querySelector("input");
       progress("Typing in search…");
       await point(box, true);
-      input.focus({ preventScroll: true });
+      const write = (value: string) => {
+        if (!input?.isConnected || document.activeElement === input)
+          throw new Error("Search is being edited");
+        type(value);
+      };
       const letters = Array.from(view.search);
-      if (reduce) type(view.search);
+      if (reduce) write(view.search);
       else {
         let value = "";
         for (const letter of letters) {
           signal.throwIfAborted();
           value += letter;
-          type(value);
+          write(value);
           await pause(Math.min(100, 2200 / letters.length));
         }
       }

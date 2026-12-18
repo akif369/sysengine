@@ -45,6 +45,16 @@ const db = {
   tasks: [],
   audit: [],
 };
+const dismiss = process.argv.includes("--dismiss");
+if (dismiss) {
+  for (const id of [21, 22])
+    db.patients.push({
+      ...db.patients[0],
+      id,
+      name: "Sam",
+      phone: "00000000" + id,
+    });
+}
 if (conditional) {
   db.patients[0].name = "Robert";
   db.doctors.push({
@@ -57,7 +67,10 @@ if (conditional) {
 const browser = await chromium.launch({ channel: "chrome" });
 const page = await browser.newPage({
   viewport: { width: 1440, height: 900 },
-  reducedMotion: process.argv.includes("--cursor") ? "no-preference" : "reduce",
+  reducedMotion:
+    process.argv.includes("--cursor") || process.argv.includes("--focus")
+      ? "no-preference"
+      : "reduce",
 });
 page.setDefaultTimeout(live ? 120000 : 10000);
 let error,
@@ -203,7 +216,235 @@ try {
       .filter({ hasText: "Confirm and save" })
       .click();
   };
-  if (visual) {
+  if (dismiss) {
+    const button = (name) => page.getByRole("button", { name, exact: true });
+    const dialog = page.locator(".dialog");
+    const field = page.locator("#field-patient");
+    const last = page.locator(".turn").last();
+    const openForm = async () => {
+      await button("New appointment").click();
+      await field.waitFor();
+    };
+    const closed = async (text) => {
+      const before = calls.length;
+      await send(text);
+      await dialog.waitFor({ state: "hidden" });
+      await idle();
+      assert.equal(calls.length, before);
+      assert.equal(await page.getByText("Waiting for your answer").count(), 0);
+      assert.equal(await page.locator(".image-preview").count(), 0);
+      assert.equal(await page.locator("textarea").inputValue(), "");
+    };
+    await page.locator("#nav-2").click();
+    await openForm();
+    await send("select patient akif");
+    await last.locator("p").filter({ hasText: "Selected Patient" }).waitFor();
+    await idle();
+    assert.equal(await field.inputValue(), "20");
+    assert.equal(await page.inputValue("#field-doctor"), "");
+    assert.equal(await page.inputValue("#field-slot"), "");
+    await page.selectOption("#field-doctor", "3");
+    await page.selectOption("#field-slot", "09:00");
+    for (const [query, reply] of [
+      ["Sam", "More than one patient"],
+      ["Missing", "No matching patient"],
+      ["#20", "already selected"],
+    ]) {
+      await send("select patient " + query);
+      await last.locator("p").filter({ hasText: reply }).waitFor();
+      await idle();
+      assert.equal(await field.inputValue(), "20");
+      assert.equal(await page.inputValue("#field-slot"), "09:00");
+    }
+    console.log(
+      "PASS ambiguous, missing and repeated selections preserve the slot",
+    );
+    assert.equal(calls.length, 0);
+    await send("open doctors");
+    await last.getByText(/kept your draft/).waitFor();
+    assert.equal(await field.inputValue(), "20");
+    if (!live) {
+      script.push(
+        () => ({ action: "patients", query: "Akif" }),
+        ask("Which doctor would you like?"),
+      );
+      await send("continue the booking");
+      await last.getByText("Waiting for your answer").waitFor();
+      await idle();
+    }
+    await closed("close");
+    for (const text of [
+      "close and do nothing",
+      "close menu",
+      "close the menu",
+    ]) {
+      await openForm();
+      if (text === "close the menu") {
+        await button("Screenshot").click();
+        await button("Preview image").waitFor();
+      }
+      await closed(text);
+    }
+    console.log(
+      "PASS patient selection, draft protection and local close with screenshot",
+    );
+    if (!live) {
+      // A late model click must not reopen the dialog.
+      let release;
+      const delayed = new Promise((resolve) => (release = resolve));
+      script.push(async (b) => {
+        await delayed;
+        return step("New appointment")(b);
+      });
+      await send("start another appointment");
+      await page.locator(".stop-agent").waitFor();
+      for (let i = 0; script.length && i < 200; i++)
+        await page.waitForTimeout(25);
+      await closed("close and do nothing");
+      release();
+      await page.waitForTimeout(300);
+      assert.equal(await dialog.count(), 0);
+      await openForm();
+      script.push(ask("Which doctor would you like?"));
+      await send("help me book");
+      await last.getByText("Waiting for your answer").waitFor();
+      await button("Cancel").click();
+      script.push((b) => {
+        assert.deepEqual(b.history, []);
+        assert.deepEqual(b.taskMessages, ["check the page"]);
+        return ask("Which doctor?")();
+      });
+      await send("check the page");
+      await last.getByText("Waiting for your answer").waitFor();
+      script.push(step("Doctors"));
+    } else {
+      await openForm();
+    }
+    await send("open doctors");
+    await page.getByLabel("Search Doctors").waitFor();
+    await idle();
+    assert.deepEqual(calls.at(-1).taskMessages, ["open doctors"]);
+    assert.deepEqual(calls.at(-1).history, []);
+    assert.deepEqual(calls.at(-1).patientSearches, []);
+    assert.deepEqual(calls.at(-1).steps, []);
+    assert.equal(confirmed, 0);
+    assert.equal(review, undefined);
+    console.log("PASS fresh navigation after dismissal, no review or save");
+  } else if (process.argv.includes("--focus")) {
+    const composer = page.getByRole("textbox", { name: "Ask assistant" });
+    const search = page.getByLabel("Search Doctors");
+    const focused = async (field) =>
+      assert.ok(
+        await field.evaluate((el) => document.activeElement === el),
+        "Lost focus on " + (await field.getAttribute("aria-label")),
+      );
+    await composer.evaluate((el) => {
+      el.addEventListener("blur", () => (el.dataset.blurred = "yes"));
+    });
+    if (!live) script.push(step("Doctors"));
+    await send("open doctors tab");
+    await search.waitFor();
+    await idle();
+    await focused(composer);
+    assert.equal(await composer.getAttribute("data-blurred"), null);
+    assert.equal(calls.length, 1);
+    assert.match(
+      await page.locator(".turn").last().innerText(),
+      /Opened Doctors/,
+    );
+    console.log("PASS opening Doctors keeps the chat caret");
+
+    await composer.fill("Open Doctors and search for Anjali Shah");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await page.locator(".stop-agent").waitFor();
+    await focused(composer);
+    await page.keyboard.type("next message");
+    await composer.hover();
+    await page.mouse.wheel(0, 160);
+    await composer.click();
+    await page.keyboard.press("End");
+    await page.keyboard.press("Shift+ArrowLeft");
+    await idle();
+    await focused(composer);
+    assert.equal(await composer.inputValue(), "next message");
+    assert.deepEqual(
+      await composer.evaluate((el) => [el.selectionStart, el.selectionEnd]),
+      [11, 12],
+    );
+    assert.equal(await search.inputValue(), "Anjali Shah");
+    console.log(
+      "PASS Send, selection, mouse and keyboard during directory search",
+    );
+    if (!live) {
+      // The agent follows its own Tab order, even if the user types in the composer.
+      const virtualTarget = (b) =>
+        b.screen.controls.filter((c) => c.focused).map((c) => c.label);
+      script.push(
+        (b) => {
+          assert.deepEqual(virtualTarget(b), []);
+          return step("Search Doctors", "type", "separate agent keystrokes")(b);
+        },
+        (b) => {
+          assert.deepEqual(virtualTarget(b), ["Search Doctors"]);
+          const { target } = step("Search Doctors")(b);
+          return { action: "press", key: "Tab", target };
+        },
+        (b) => {
+          assert.deepEqual(virtualTarget(b), ["Clear search"]);
+          return done();
+        },
+      );
+      await send("exercise virtual keyboard");
+      await page.waitForFunction(() =>
+        document.querySelector(".tools input").value.startsWith("sep"),
+      );
+      await focused(composer);
+      await page.keyboard.type("private unsent draft");
+      await page.keyboard.press("ArrowLeft");
+      await page.mouse.move(20, 20);
+      await page.mouse.wheel(0, 100);
+      await idle();
+      await focused(composer);
+      assert.equal(await composer.inputValue(), "private unsent draft");
+      assert.equal(await composer.evaluate((el) => el.selectionStart), 19);
+      assert.equal(await search.inputValue(), "separate agent keystrokes");
+      assert.doesNotMatch(JSON.stringify(calls), /private unsent draft/);
+      console.log(
+        "PASS independent virtual typing and Tab without leaking the unsent draft",
+      );
+
+      script.push(step("Department", "select", "Cardiology"), (b) => {
+        assert.deepEqual(virtualTarget(b), ["Department"]);
+        return done();
+      });
+      await send("select department");
+      await page.locator(".cleo-hand").waitFor();
+      await search.click();
+      await search.fill("my search");
+      await idle();
+      await focused(search);
+      assert.equal(await search.inputValue(), "my search");
+      assert.equal(
+        await page.getByLabel("Department", { exact: true }).inputValue(),
+        "Cardiology",
+      );
+
+      script.push(step("Search Doctors", "type", "a long independent search"));
+      await send("test takeover");
+      await page.waitForFunction(() =>
+        document.querySelector(".tools input").value.startsWith("a long"),
+      );
+      assert.notEqual(await search.inputValue(), "a long independent search");
+      await search.click();
+      await search.fill("user wins");
+      await idle();
+      assert.equal(await search.inputValue(), "user wins");
+      await focused(search);
+      console.log(
+        "PASS manual edits to a different field continue, edits to the same field win",
+      );
+    }
+  } else if (visual) {
     page.setDefaultTimeout(live ? 30000 : 10000);
     const button = (name) => page.getByRole("button", { name, exact: true });
     const tip = page.locator(".cleo-tip");
@@ -649,6 +890,11 @@ try {
     await send("Hi, open Doctors and search for test");
     await page.getByText("Hi, open Doctors and search for test").waitFor();
     await idle();
+    assert.ok(
+      await page
+        .locator(".composer textarea")
+        .evaluate((el) => document.activeElement === el),
+    );
     assert.equal(
       await page.inputValue('[aria-label="Search Doctors"]'),
       "test",

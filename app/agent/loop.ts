@@ -5,16 +5,16 @@ import { modelInfo } from "../models.mjs";
 import { recentExchanges, type Exchange } from "../model-turn";
 import type { Turn } from "../conversation";
 import type { Mark } from "../workspace-cursor";
-import { observe } from "./observe";
+import { observe, type Snapshot } from "./observe";
 import { act, pause, type Action } from "./act";
 
-function searchPatients(query: string, db: Row) {
+function searchPatients(query: string, db: Row, exactPhone = false) {
   const normalize = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
   const term = normalize(query);
   const matches = db.patients.filter(
     (p: Row) =>
       normalize(p.name).includes(term) ||
-      p.phone.includes(term) ||
+      (exactPhone ? p.phone === term : p.phone.includes(term)) ||
       "#" + p.id === term,
   );
   return {
@@ -24,6 +24,27 @@ function searchPatients(query: string, db: Row) {
       .slice(0, 10)
       .map(({ id, name, phone, dob }: Row) => ({ id, name, phone, dob })),
   };
+}
+
+// A single field edit has a definite end. Only use an editable dropdown
+// already on screen and never infer a booking or pick among multiple people.
+function patientSelection(query: string, snapshot: Snapshot, db: Row): Action {
+  const field = snapshot.screen.controls.find(
+    (c) => c.kind === "select" && c.label === "Patient",
+  );
+  const done = (message: string): Action => ({ action: "done", message });
+  if (!field) return done("Open a form with an editable Patient field first.");
+  const { total, matches } = searchPatients(query, db, true);
+  if (!total)
+    return done("No matching patient found. I left the form unchanged.");
+  if (total > 1)
+    return done(
+      "More than one patient matches. Use the patient ID, for example “select patient #123”.",
+    );
+  const patient = matches[0];
+  if (field.value === String(patient.id))
+    return done(patient.name + " is already selected.");
+  return { action: "select", target: field.id, value: String(patient.id) };
 }
 
 function lookupAvailability(
@@ -62,54 +83,95 @@ export function useScreenAgent({ update, state, showChat, reduce }: Events) {
     queries: string[];
   }>(undefined);
   const controller = useRef<AbortController>(null);
+  const edited = useRef<WeakSet<EventTarget>>(null);
   const receipt = useRef("");
   const [running, setRunning] = useState(false);
   const [mark, setMark] = useState<Mark>();
   const [progress, setProgress] = useState("");
   const current = () => !!controller.current;
 
-  function stop() {
+  function stop(reply = "Stopped. You can continue manually.") {
     if (!current()) return;
     controller.current.abort();
     controller.current = null;
     setRunning(false);
     setMark(undefined);
-    update({ reply: "Stopped. You can continue manually.", tool: undefined });
+    update({ reply, tool: undefined });
   }
 
   useEffect(() => () => controller.current?.abort(), []);
   useEffect(() => {
     if (!running) return;
     function manual(e: Event) {
-      if (!e.isTrusted) return;
+      if (!e.isTrusted || !current()) return;
       if (e instanceof KeyboardEvent && e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
         stop();
         return;
       }
-      if ((e.target as Element)?.closest?.(".stop-agent")) return;
-      if (state().review && (e.target as Element)?.closest?.(".dialog")) {
-        setMark(undefined);
+      const el = e.target;
+      if (
+        !(el instanceof Element) ||
+        el.closest("aside,.stop-agent,.agent-toggle,.ai-icon,.cleo-launch")
+      )
+        return;
+      if (state().review && el.closest(".dialog")) {
+        // Don't rerender a controlled approval field during input capture.
+        if (e.type !== "input") setMark(undefined);
         return;
       }
-      stop();
+      // Reading, scrolling and typing elsewhere don't take over the task.
+      // Remember manual edits even after the user moves to another field.
+      if (e.type === "input") {
+        edited.current.add(el);
+        return;
+      }
+      if (
+        e.type === "click" &&
+        el.closest("button,.page-2 tbody tr,.page-7 tbody tr")
+      )
+        stop();
+      if (
+        e instanceof KeyboardEvent &&
+        e.key === "Enter" &&
+        el.matches("input")
+      )
+        stop();
     }
-    document.addEventListener("pointerdown", manual, true);
+    document.addEventListener("input", manual, true);
+    document.addEventListener("click", manual, true);
     document.addEventListener("keydown", manual, true);
-    document.addEventListener("wheel", manual, true);
     return () => {
-      document.removeEventListener("pointerdown", manual, true);
+      document.removeEventListener("input", manual, true);
+      document.removeEventListener("click", manual, true);
       document.removeEventListener("keydown", manual, true);
-      document.removeEventListener("wheel", manual, true);
     };
   }, [running]);
 
-  async function start(message: string, model: string) {
+  function reset() {
+    stop();
+    history.current = [];
+    continuation.current = undefined;
+  }
+  function dismissPending() {
+    if (continuation.current) reset();
+  }
+  async function start(message: string, model: string, destination?: string) {
     if (current()) return;
+    const patient = message.match(
+      /^(?:please )?select (?:the )?patient (?:named )?["“]?([^"\n”]+?)["”]?[.!]?$/i,
+    )?.[1];
+    const selection =
+      patient && !/\b(?:and|then|for|with|book|schedule)\b/i.test(patient)
+        ? patient
+        : undefined;
+    if (selection || destination) reset();
     const task = new AbortController();
     const { signal } = task;
     controller.current = task;
+    edited.current = new WeakSet();
+    let agentFocus: HTMLElement | undefined;
     receipt.current = "";
     setRunning(true);
     const { steps, answers, queries } = continuation.current ?? {
@@ -134,13 +196,16 @@ export function useScreenAgent({ update, state, showChat, reduce }: Events) {
       report("Reading the screen…");
     }
     function finish(reply: string, tool?: string) {
-      update({ reply, tool, provider: modelInfo[model].label });
+      update({
+        reply,
+        tool,
+        provider: selection ? undefined : modelInfo[model].label,
+      });
       history.current = recentExchanges([
         ...history.current,
         { question: message, answer: reply },
       ]);
     }
-    if (innerWidth <= 1050) showChat(false);
     const attempts = new Map<string, number>();
     let previous = "",
       consecutive = 0;
@@ -180,25 +245,37 @@ export function useScreenAgent({ update, state, showChat, reduce }: Events) {
           receipt.current = "";
           await pause(100, signal);
         }
-        const snapshot = observe();
+        const snapshot = observe(agentFocus);
+        // A plain navigation request is finished once the requested tab is
+        // visible. Another click would reset its search and filters.
+        if (
+          activity.length &&
+          destination === snapshot.screen.page.toLowerCase() &&
+          !document.querySelector(".shell .dialog, .shell.menu nav")
+        ) {
+          finish("Opened " + snapshot.screen.page + ".");
+          return;
+        }
         if (source !== state().db.patients) {
           source = state().db.patients;
           searches = queries.map((query) => searchPatients(query, state().db));
         }
         report("Choosing the next action…");
-        const a: Action = await api(
-          "agent",
-          {
-            model,
-            message,
-            history: history.current,
-            taskMessages,
-            patientSearches: searches,
-            steps: steps.slice(-16),
-            screen: snapshot.screen,
-          },
-          signal,
-        );
+        const a: Action = selection
+          ? patientSelection(selection, snapshot, state().db)
+          : await api(
+              "agent",
+              {
+                model,
+                message,
+                history: history.current,
+                taskMessages,
+                patientSearches: searches,
+                steps: steps.slice(-16),
+                screen: snapshot.screen,
+              },
+              signal,
+            );
         signal.throwIfAborted();
         const proposal = JSON.stringify(a);
         consecutive = proposal === previous ? consecutive + 1 : 1;
@@ -279,9 +356,24 @@ export function useScreenAgent({ update, state, showChat, reduce }: Events) {
           signal,
           reduce,
           mark: setMark,
+          focus: (el) => {
+            agentFocus = el;
+          },
+          checkEdit: (el) => {
+            if (document.activeElement === el || edited.current.has(el)) {
+              stop(
+                "I stopped because you’re editing the same field. Your entry takes priority.",
+              );
+              signal.throwIfAborted();
+            }
+          },
         });
         signal.throwIfAborted();
         record(result);
+        if (selection) {
+          finish(result);
+          return;
+        }
         if (a.action === "point" && result.startsWith("Pointed")) {
           finish(a.message, "Your turn");
           if (innerWidth > 1050) showChat(true);
@@ -323,10 +415,7 @@ export function useScreenAgent({ update, state, showChat, reduce }: Events) {
     saved: (text: string) => {
       receipt.current = text;
     },
-    reset: () => {
-      stop();
-      history.current = [];
-      continuation.current = undefined;
-    },
+    reset,
+    dismissPending,
   };
 }

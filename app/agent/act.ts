@@ -8,6 +8,8 @@ export type Driver = {
   signal: AbortSignal;
   reduce: boolean;
   mark: (mark?: Mark) => void;
+  focus: (element: HTMLElement) => void;
+  checkEdit: (element: HTMLElement) => void;
 };
 
 export function pause(ms: number, signal: AbortSignal) {
@@ -71,6 +73,15 @@ export async function act(
   } = target;
   if (a.action !== "point" && (kind === "human" || kind === "disabled"))
     return blocked;
+  const checkEdit = () => {
+    if (
+      kind !== "button" &&
+      a.action !== "point" &&
+      !(a.action === "press" && a.key === "Tab")
+    )
+      driver.checkEdit(el);
+  };
+  checkEdit();
   el.scrollIntoView({
     block: "nearest",
     inline: "nearest",
@@ -78,16 +89,22 @@ export async function act(
   });
   mark({ element: el });
   await pause(reduce ? 0 : 460, signal);
+  checkEdit();
   if (!snapshot.resolve(a.target)) return stale;
   if (a.action === "point") return "Pointed to " + label;
   mark({ element: el, press: true });
   await pause(reduce ? 0 : 155, signal);
+  checkEdit();
   if (!snapshot.resolve(a.target)) return stale;
   mark({ element: el });
-  el.focus({ preventScroll: true });
-  if (!snapshot.resolve(a.target)) return stale;
+  // Each event already has an explicit target. Native focus and the text
+  // selection belong to the person using the browser, including during Tab.
+  driver.focus(el);
 
-  if (a.action === "click") {
+  if (
+    a.action === "click" ||
+    (a.action === "press" && a.key === "Enter" && kind === "button")
+  ) {
     if (kind !== "button" && kind !== "checkbox") return blocked;
     const invalid =
       el.matches("[data-review-draft]") &&
@@ -101,6 +118,7 @@ export async function act(
     const opt = select(el, a.value);
     if (!opt) return "Blocked. That option isn't available for " + label;
     await pause(32, signal);
+    checkEdit();
     return el.value === opt.value
       ? "Selected " + label + " · " + opt.label
       : stale;
@@ -124,21 +142,17 @@ export async function act(
       let typed = "";
       for (const letter of letters) {
         signal.throwIfAborted();
-        if (
-          !el.isConnected ||
-          el.readOnly ||
-          el.disabled ||
-          el.type !== "text" ||
-          document.activeElement !== el
-        )
+        if (!el.isConnected || el.readOnly || el.disabled || el.type !== "text")
           return stale;
         typed += letter;
         input(el, typed);
         await pause(Math.min(75, 1800 / letters.length), signal);
+        checkEdit();
         if (el.value !== typed) return stale;
       }
     }
     await pause(32, signal);
+    checkEdit();
     if (el.value !== a.value) return stale;
     return (
       "Typed " +
@@ -159,9 +173,11 @@ export async function act(
         (c) => c.id > a.target && c.kind !== "disabled" && c.kind !== "human",
       );
       if (!next) return blocked;
-      snapshot.resolve(next.id)?.el.focus();
-    } else if (key === "Enter" && kind === "button") el.click();
-    else if (
+      const destination = snapshot.resolve(next.id);
+      if (!destination) return stale;
+      driver.focus(destination.el);
+      mark({ element: destination.el });
+    } else if (
       key === "Backspace" &&
       kind === "text" &&
       el instanceof HTMLInputElement
