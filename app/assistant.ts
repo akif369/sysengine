@@ -1,4 +1,12 @@
 import { parse } from "./agent";
+import {
+  matchName,
+  parseDay,
+  parseTime,
+  nearestSlots,
+  patientWord,
+} from "./engine";
+import { secretPattern } from "./models.mjs";
 import type { Row } from "./client";
 import {
   queueActions,
@@ -6,7 +14,7 @@ import {
   transitions,
   toolIssues,
 } from "./workflow.mjs";
-import { scheduleFor, type Schedule } from "./schedule";
+import { scheduleFor, slots, type Schedule } from "./schedule";
 
 export type Topic = {
   topic?: string;
@@ -35,8 +43,6 @@ export type Decision = {
   review?: { type: string; data: Row };
   context?: Topic;
 };
-export const secretPattern =
-  /\b(password|passcode|api[ _-]?key|access token|secret key)\b/i;
 const visitChanges: [RegExp, string][] = [
   [/\b(cancel|delete|remove)\b/i, "Cancelled"],
   [/\b(no[ -]?show|didn't show)\b/i, "No show"],
@@ -52,7 +58,30 @@ const visit = /\b(appoint(?:ments?)?|appts?|bookings?|visits?|schedule)\b/i;
 export const navigate =
   /(?:^|\b(?:please|you|then|and|to)\s+)(?:open|navigate to|go to|take me to|switch to|bring up|launch)\b/i;
 const continuation =
-  /^(?:and |how about |what about |for |on )?(?:today|tomorrow|yesterday|\d{4}-\d\d-\d\d)[?.! ]*$/i;
+  /^(?:and |how about |what about |for |on )?(?:today|tomorrow|to?m+[oa]+r+[oa]*w+|tmrw?|yesterday|\d{4}-\d\d-\d\d)[?.! ]*$/i;
+// "book Dr Shah for John Smith tomorrow" -> "John Smith"
+const stopWord =
+  "(?:for|and|at|on|with|by|from|to|in|next|this|today|tonight|tomorrow|to?m+[oa]+r+[oa]*w+|tmrw?|dr\\.?|doctor|" +
+  patientWord.slice(3, -1) +
+  "|please|am|pm|appointment|appoint|visit|booking)";
+const patientFor = new RegExp(
+  "\\bfor\\s+(?:" +
+    patientWord +
+    "\\s+)?(?!" +
+    stopWord +
+    "\\b|(?:me|him|her|them|the|a|an)\\b)([\\p{L}'-]+(?:\\s+(?!" +
+    stopWord +
+    "\\b)[\\p{L}'-]+){0,3})",
+  "iu",
+);
+const titleCase = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/(^|[\s'-])(\p{L})/gu, (_, a, b) => a + b.toUpperCase());
+const clock = (s: string) =>
+  (+s.slice(0, 2) % 12 || 12) +
+  s.slice(2) +
+  (+s.slice(0, 2) >= 12 ? " PM" : " AM");
 const writes = [
   "Patient",
   "Appointment",
@@ -165,7 +194,13 @@ export function localIntent(text: string, context: Topic, form = ""): string {
   if (
     /\b(book|schedule (?:an? |the )?(?:visit|appointment|with|for)|new appointment|add (?:an )?appointment)\b/i.test(
       text,
-    )
+    ) ||
+    (!/^(?:show|list|how many|what|which|find|check|view|open|any)\b/i.test(
+      text,
+    ) &&
+      /^(?:please\s+)?appoint\b|\b(?:make|fix|create|set up|arrange|need|want|get)\s+(?:an?\s+|the\s+)?appointment\b|\bappointment\s+(?:for|with)\b/i.test(
+        text,
+      ))
   )
     return "Appointment";
   if (/\b(overview|dashboard|summary|briefing|summarize today)\b/i.test(text))
@@ -467,8 +502,184 @@ export function decide(
         if (owner.length === 1) data.owner = owner[0].name;
       }
     }
+    // Agentic booking: resolve the doctor, time and patient before opening
+    // the form so the only remaining step for the user is the confirmation.
+    if (type === "Appointment" && !form) {
+      // Tolerant resolution: typos in names, loose dates and times.
+      if (!data.day) data.day = parseDay(text, today);
+      if (!data.slot) data.slot = parseTime(text);
+      if (!data.doctor) {
+        const asked = model.doctorName || requestedDoc;
+        const found = matchName(
+          asked,
+          doctors.filter((d: Row) => d.active),
+        );
+        if (found.match) data.doctor = found.match.id;
+        else if (found.candidates.length > 1)
+          return {
+            reply: "Which doctor should I book?",
+            options: found.candidates.slice(0, 6).map((d: Row) => ({
+              label: "Dr. " + d.name + " · " + d.department,
+              command: "Book with Dr. " + d.name,
+              decision: {
+                ...model,
+                intent: "Appointment",
+                doctorName: d.name,
+                day: data.day,
+                slot: data.slot,
+                name:
+                  patients.find((p: Row) => p.id === data.patient)?.name ||
+                  model.name,
+              },
+            })),
+          };
+      }
+      if (!data.patient) {
+        const asked = (model.name || text.match(patientFor)?.[1] || "").trim();
+        const found = matchName(asked, patients);
+        if (found.match) data.patient = found.match.id;
+        else if (found.candidates.length > 1)
+          return {
+            reply: "Several patients match “" + asked + "”. Which one?",
+            options: found.candidates.slice(0, 6).map((p: Row) => ({
+              label: p.name + " · #" + p.id,
+              command: "Book for " + p.name + " · patient #" + p.id,
+              decision: {
+                ...model,
+                intent: "Appointment",
+                name: p.name,
+                doctorName: docName(data.doctor as number) || model.doctorName,
+                day: data.day,
+                slot: data.slot,
+              },
+            })),
+          };
+      }
+      const context = {
+        topic: "Availability",
+        day: data.day as string,
+        doctor: data.doctor as number,
+        patient: data.patient as number,
+      };
+      let live: Schedule | undefined;
+      let slotOk = true;
+      if (data.doctor && data.day && data.slot) {
+        live = scheduleFor(
+          db,
+          data.day as string,
+          data.doctor as number,
+          data.patient as number,
+        );
+        live.tab = "open";
+        slotOk = !!live.availability[0]?.times.includes(data.slot as string);
+      }
+      const outside = !!data.slot && !slots.includes(data.slot as string);
+      const timeNote =
+        !slotOk && live
+          ? outside
+            ? clock(data.slot as string) +
+              " is outside visit hours (9 AM–5 PM IST)."
+            : "Dr. " +
+              docName(data.doctor as number) +
+              " isn’t free at " +
+              clock(data.slot as string) +
+              " on " +
+              data.day +
+              "."
+          : "";
+      const wanted = !data.patient
+        ? (model.name || text.match(patientFor)?.[1] || "").trim()
+        : "";
+      if (wanted && wanted.length > 1) {
+        const name = titleCase(wanted);
+        const doctorLabel = data.doctor
+          ? " with Dr. " + docName(data.doctor as number)
+          : "";
+        return {
+          ...blocked("patientNotRegistered"),
+          reply:
+            name +
+            " isn’t registered yet. I can register " +
+            name +
+            " and then book the visit" +
+            doctorLabel +
+            (data.day ? " on " + data.day : "") +
+            ". I’ll only need a phone number and date of birth." +
+            (timeNote ? " " + timeNote + " You can pick a time after." : ""),
+          options: [
+            {
+              label: "Register " + name + " and book",
+              command: "Register " + name,
+              decision: {
+                intent: "Patient",
+                name,
+                bookAfter: true,
+                doctorName: data.doctor
+                  ? docName(data.doctor as number)
+                  : undefined,
+                day: data.day,
+                slot: slotOk ? data.slot : undefined,
+              },
+            },
+          ],
+          context,
+        };
+      }
+      if (data.doctor && data.day && !data.slot) {
+        const open = scheduleFor(
+          db,
+          data.day as string,
+          data.doctor as number,
+          data.patient as number,
+        );
+        open.tab = "open";
+        const times = open.availability[0]?.times || [];
+        return {
+          reply: times.length
+            ? "What time? Dr. " +
+              docName(data.doctor as number) +
+              " has " +
+              count(times.length, "open time") +
+              " on " +
+              data.day +
+              ". Pick one and I’ll prepare the booking."
+            : "Dr. " +
+              docName(data.doctor as number) +
+              " has no open times on " +
+              data.day +
+              ". Try another day.",
+          schedule: open,
+          context: {
+            topic: "Availability",
+            day: data.day as string,
+            doctor: data.doctor as number,
+            patient: data.patient as number,
+          },
+        };
+      }
+      if (live && !slotOk) {
+        const open = live.availability[0]?.times.length;
+        return {
+          ...blocked(outside ? "outsideHours" : "slotTaken"),
+          reply:
+            timeNote +
+            (open
+              ? " Closest open times: " +
+                nearestSlots(live.availability[0].times, data.slot as string)
+                  .map(clock)
+                  .join(", ") +
+                ". Pick one below and I’ll prepare the booking for your confirmation."
+              : " There are no open times that day. Try another day."),
+          schedule: live,
+          context,
+        };
+      }
+    }
     return {
-      reply: "I’m preparing the draft.",
+      reply:
+        type === "Appointment" && !form
+          ? "I’m filling in the booking. You’ll only need to confirm."
+          : "I’m preparing the draft.",
       tool: "Preparing " + type.toLowerCase(),
       draft: { type, data, next },
     };

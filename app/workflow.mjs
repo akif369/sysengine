@@ -44,19 +44,21 @@ export const toolIssues = {
   registrationOpen:
     "There’s a registration in progress. Finish it or cancel it before starting another patient.",
   noRegistration: "There is no registration in progress.",
+  outsideHours:
+    "Visits run from 9 AM to 5 PM IST in half-hour slots. Pick an open time below and I’ll prepare the booking for your confirmation.",
+  slotTaken:
+    "That doctor isn’t free at that time. Pick an open time below and I’ll prepare the booking for your confirmation.",
+  patientNotRegistered:
+    "That patient isn’t registered yet. I can register them first (phone number and date of birth needed) and then book the visit.",
 };
 
 // The model can name a control, never provide a selector or a click script.
 // Page numbers correspond to the workspace navigation in page.tsx.
 export const guideTargets = {
-  Dashboard: [
-    0,
-    ".stats",
-    "Today's appointment, new patient and waiting counts",
-  ],
+  Dashboard: [0, ".stats", "Patient, doctor, appointment and waiting counts"],
   Patients: [
     1,
-    ".tools h3",
+    ".workspace-header h1",
     "Patient directory with private contact fields hidden",
   ],
   PatientSearch: [1, ".search", "Find patients by name, number or phone"],
@@ -84,7 +86,11 @@ export const guideTargets = {
     ".search",
     "Find today's visits by patient, doctor or status",
   ],
-  Doctors: [3, ".tools h3", "See doctor names, departments and working hours"],
+  Doctors: [
+    3,
+    ".workspace-header h1",
+    "See doctor names, departments and working hours",
+  ],
   DoctorSearch: [3, ".search", "Search doctors by name or department"],
   Tasks: [
     4,
@@ -104,7 +110,12 @@ export const guideTargets = {
     "Assign a follow-up with a due date",
     "write",
   ],
-  Staff: [5, ".tools h3", "View staff roles and account status", "write"],
+  Staff: [
+    5,
+    ".workspace-header h1",
+    "View staff roles and account status",
+    "write",
+  ],
   StaffSearch: [5, ".search", "Find staff by name or role", "write"],
   AddStaff: [
     5,

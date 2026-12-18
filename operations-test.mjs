@@ -146,6 +146,7 @@ try {
     await page.locator(".dialog").waitFor({ state: "hidden" });
   }
   await click("Patients");
+  await page.getByLabel("Search Patients").fill(person);
   await page.locator("td button").filter({ hasText: person }).first().click();
   await page
     .locator(".entry .status")

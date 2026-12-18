@@ -93,7 +93,7 @@ export async function runCursor({
         }
       }
       await pause(420);
-    } else await point(await locate("main h1"));
+    } else await point(await locate(".workspace-header h1"));
     return;
   }
   const allowed = controlsFor(role);

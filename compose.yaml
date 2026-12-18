@@ -30,6 +30,8 @@ services:
   api:
     <<: *node
     env_file:
+      - path: ${ANTHROPIC_ENV_FILE:-${USERPROFILE:-${HOME:-.}}/.config/sysengine/anthropic.env}
+        required: false
       - path: ${NVIDIA_ENV_FILE:-${USERPROFILE:-${HOME:-.}}/.config/sysengine/nvidia.env}
         required: false
     depends_on:
@@ -50,6 +52,9 @@ services:
     <<: *node
     environment:
       NEXT_TELEMETRY_DISABLED: "1"
+      # Docker Desktop on Windows does not forward file events from the
+      # bind mount, so poll for edits to keep next dev in sync.
+      WATCHPACK_POLLING: "true"
     depends_on:
       api: {condition: service_healthy}
     command: npx next dev --webpack -H 0.0.0.0

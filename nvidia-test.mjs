@@ -14,6 +14,7 @@ try {
   await page.fill("[name=password]", "demo1234");
   await page.getByText("Sign in", { exact: true }).click();
   const select = page.getByLabel("Assistant model");
+  await page.getByRole("button", { name: "Toggle assistant" }).click();
   await select.waitFor();
   const requestModels = [];
   const requests = [];
@@ -174,7 +175,9 @@ try {
   await page.fill("[name=name]", "Dev Malik");
   await page.fill("[name=password]", "demo1234");
   await page.getByText("Sign in", { exact: true }).click();
+  await page.getByRole("button", { name: "Toggle assistant" }).click();
   await select.waitFor();
+  await select.selectOption({ label: "NVIDIA · Lightning" });
   const account = await chat("Create a receptionist account named Anya Demo");
   assert.equal(account[0].intent, "CreateStaff");
   await page.locator(".staff-fields [name=name]").waitFor();

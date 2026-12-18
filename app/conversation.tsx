@@ -13,7 +13,14 @@ import {
   ArrowRight,
   Clock3,
   CalendarPlus,
+  CircleDot,
+  Loader2,
+  Hand,
+  X,
+  Play,
+  Square,
 } from "lucide-react";
+import type { AgentPlan } from "./engine";
 import type { Decision } from "./assistant";
 import type { Choice } from "./interaction";
 import type { Registration } from "./registration";
@@ -28,7 +35,86 @@ export type Turn = Partial<
   details?: string;
   destination?: Decision["view"];
   progress?: string;
+  /** Cleo finished the draft and the server review; only the user's confirmation remains. */
+  confirm?: boolean;
 };
+export type Confirmation = {
+  onConfirm: () => void;
+  onCancel: () => void;
+};
+
+const stepIcons = {
+  pending: Circle,
+  running: Loader2,
+  waiting: Hand,
+  done: Check,
+  skipped: CircleDot,
+  failed: X,
+};
+const planTitles = {
+  running: "Cleo is working",
+  waiting: "Waiting for you",
+  done: "Plan finished",
+  stopped: "Plan stopped",
+  failed: "Plan stopped",
+};
+export function AgentPlanCard({
+  plan,
+  onStop,
+  onResume,
+  onDismiss,
+}: {
+  plan: AgentPlan;
+  onStop: () => void;
+  onResume: () => void;
+  onDismiss: () => void;
+}) {
+  const done = plan.steps.filter((s) => s.status === "done").length;
+  return (
+    <section
+      className={"agent-plan " + plan.status}
+      aria-label="Cleo plan"
+      aria-live="polite"
+    >
+      <div className="choice-heading">
+        <Sparkles />
+        {planTitles[plan.status]}
+        <small>
+          {done} of {plan.steps.length}
+        </small>
+      </div>
+      <ol>
+        {plan.steps.map((step, i) => {
+          const Icon = stepIcons[step.status];
+          return (
+            <li key={i} className={step.status}>
+              <Icon aria-hidden="true" />
+              <span>
+                {step.label}
+                {step.note && <small>{step.note}</small>}
+              </span>
+            </li>
+          );
+        })}
+      </ol>
+      <div className="option-actions">
+        {plan.status === "running" && (
+          <button onClick={onStop}>
+            <Square /> Stop plan
+          </button>
+        )}
+        {plan.status === "waiting" && (
+          <button onClick={onResume}>
+            <Play /> Continue plan
+          </button>
+        )}
+        {plan.status !== "running" && (
+          <button onClick={onDismiss}>Dismiss</button>
+        )}
+      </div>
+    </section>
+  );
+}
 type Ask = (text: string, choice?: Choice) => void;
 
 function Waiting({ label }: { label?: string }) {
@@ -248,11 +334,13 @@ export function Conversation({
   busy,
   ask,
   registration,
+  confirmation,
 }: {
   thread: Turn[];
   busy: boolean;
   ask?: Ask;
   registration?: Registration;
+  confirmation?: Confirmation;
 }) {
   const end = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -280,6 +368,7 @@ export function Conversation({
             suggestions,
             options,
             destination,
+            confirm,
           },
           i,
         ) => {
@@ -316,6 +405,27 @@ export function Conversation({
                   )}
                   {reply && <p>{reply}</p>}
                   {details && <div className="result-details">{details}</div>}
+                  {current && confirm && confirmation && (
+                    <div
+                      className="choice-box confirm-box"
+                      role="group"
+                      aria-label="Confirm change"
+                    >
+                      <div className="choice-heading">
+                        <ShieldCheck />
+                        Your confirmation
+                      </div>
+                      <div className="option-actions">
+                        <button
+                          className="primary"
+                          onClick={confirmation.onConfirm}
+                        >
+                          Confirm and save <Check />
+                        </button>
+                        <button onClick={confirmation.onCancel}>Cancel</button>
+                      </div>
+                    </div>
+                  )}
                   {providerError && respond && (
                     <button
                       className="next-step"

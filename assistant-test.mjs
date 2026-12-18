@@ -124,6 +124,7 @@ try {
     return route.fulfill({ status: 503, json: { error: "offline" } });
   });
   await page.goto(base);
+  await page.getByRole("button", { name: "Toggle assistant" }).click();
   await page.locator("textarea").waitFor();
   if (initial.ai) await page.getByLabel("Assistant model").selectOption("");
   const ask = async (text) => {

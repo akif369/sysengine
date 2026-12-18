@@ -9,8 +9,6 @@ import {
   Stethoscope,
   ListChecks,
   Settings,
-  Search,
-  PanelRight,
   Plus,
   ArrowUp,
   ArrowUpRight,
@@ -20,10 +18,7 @@ import {
   ChevronLeft,
   ChevronRight,
   X,
-  Menu,
-  Clock3,
   Activity,
-  ChevronsUpDown,
   ArrowRight,
   Hospital,
   LogOut,
@@ -33,28 +28,42 @@ import {
 } from "lucide-react";
 import { runCursor, WorkspaceCursor, type Mark } from "./workspace-cursor";
 import { shift, wait } from "./agent";
-import { secretPattern, type Topic } from "./assistant";
+import type { Topic } from "./assistant";
 import { slots } from "./schedule";
 import { classify, resolveInteraction, type Choice } from "./interaction";
 import type { Registration } from "./registration";
+import { modelInfo, secretPattern } from "./models.mjs";
 import {
   inference,
+  inferenceError,
   recentExchanges,
   toolSummary,
   type Exchange,
 } from "./model-turn";
 import {
+  AgentPlanCard,
   ApprovalBox,
   Conversation,
   DraftChoice,
   type Turn,
 } from "./conversation";
+import {
+  forms,
+  newPlan,
+  runPlan,
+  stepCommand,
+  until,
+  type AgentPlan,
+  type StepOutcome,
+} from "./engine";
 import { api, ApiError, Row } from "./client";
 import { Login, Staff, Account } from "./accounts";
 import { statuses, transitions, reserved, queueActions } from "./workflow.mjs";
 import "./operations.css";
 import { Timeline, DueFilters, matchesTask } from "./timeline";
-import { RefreshCw } from "lucide-react";
+import { Dashboard, Doctors, Portrait } from "./dashboard";
+import { WorkspaceHeader } from "./workspace-header";
+import "./hospital.css";
 const pages = [
   "Dashboard",
   "Patients",
@@ -117,38 +126,11 @@ const hour = (s: string) =>
 function Avatar({ name, id = 0 }: Row) {
   return <i className={"avatar c" + (id % 6)}>{initials(name)}</i>;
 }
-function Spark({ values }: { values: number[] }) {
-  const max = Math.max(1, ...values);
-  const points = values.map((x, i) => [i * 16, 38 - (32 * x) / max]);
-  let path = "M" + points[0];
-  points
-    .slice(1)
-    .forEach(
-      ([x, y], i) =>
-        (path +=
-          " C" +
-          (x - 8) +
-          " " +
-          points[i][1] +
-          "," +
-          (x - 8) +
-          " " +
-          y +
-          "," +
-          x +
-          " " +
-          y),
-    );
-  return (
-    <svg viewBox="0 0 96 42" className="chart">
-      <path d={path + " V42H0Z"} fill="currentColor" opacity=".09" />
-      <path d={path} stroke="currentColor" strokeWidth="2" fill="none" />
-    </svg>
-  );
-}
 export default function Home() {
+  const [department, setDepartment] = useState("");
+  const [stateFilter, setStateFilter] = useState("");
   const [mark, markControl] = useState<Mark>();
-  const [chosenModel, chooseModel] = useState<string>();
+  const [activeModel, chooseModel] = useState("");
   const [thread, setThread] = useState<Turn[]>([]);
   const [registration, setRegistration] = useState<Registration>();
   const [replacement, setReplacement] = useState<{
@@ -163,6 +145,15 @@ export default function Home() {
   const chatHistory = useRef<Exchange[]>([]);
   const [staffRequest, setStaffRequest] = useState<Row>();
   const pending = useRef<AbortController>(null);
+  // Agent state: the running plan, what the last step produced, and a live
+  // view of UI state that async plan steps can read between renders.
+  const [plan, setPlan] = useState<AgentPlan>();
+  const planAbort = useRef<AbortController>(null);
+  const stepResult = useRef<StepOutcome>(undefined);
+  const draftOutcome = useRef<StepOutcome>(undefined);
+  const live = useRef<Row>({});
+  const latestDb = useRef<any>(null);
+  const askRef = useRef<(text: string, choice?: Choice) => Promise<void>>(null);
   function updateTurn(change: Partial<Turn>) {
     // Local receipts and errors must never inherit a model attribution.
     setThread((old) => [
@@ -186,6 +177,8 @@ export default function Home() {
     G("");
     setThread([]);
     setRegistration(undefined);
+    planAbort.current?.abort();
+    setPlan(undefined);
   }
   const [profile, setProfile] = useState<number>(),
     [scope, setScope] = useState("Open"),
@@ -196,7 +189,7 @@ export default function Home() {
     [page, P] = useState(0),
     [day, B] = useState(""),
     [search, S] = useState(""),
-    [side, A] = useState(true),
+    [side, A] = useState(false),
     [menu, M] = useState(false),
     [type, T] = useState(""),
     [review, R] = useState<Row>(),
@@ -212,7 +205,31 @@ export default function Home() {
   const { register, reset, setValue, watch, handleSubmit, getValues } =
     useForm<Row>();
   const v = watch();
+  live.current = {
+    busy,
+    saving,
+    type,
+    review: !!review,
+    replacement: !!replacement,
+  };
+  latestDb.current = db ?? latestDb.current;
   const main = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const trigger = document.querySelector<HTMLButtonElement>(
+      '[aria-label="Navigation"]',
+    );
+    const overlay = window.matchMedia("(max-width:800px)");
+    const dismiss = () => {
+      if (!overlay.matches) M(false);
+    };
+    overlay.addEventListener("change", dismiss);
+    document.querySelector<HTMLButtonElement>("nav .active")?.focus();
+    return () => {
+      overlay.removeEventListener("change", dismiss);
+      if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+    };
+  }, [menu]);
   useEffect(() => {
     main.current?.scrollTo(0, 0);
   }, [page, profile]);
@@ -227,8 +244,11 @@ export default function Home() {
         location.reload();
         return;
       }
+      // Keep each conversation on the same provider across workspace refreshes.
+      if (!activeUser.current) chooseModel(d.model ?? "");
       activeUser.current = d.user.id;
       D(d);
+      latestDb.current = d;
       setOffline(false);
       B((old) => old || d.today);
       return d;
@@ -247,7 +267,6 @@ export default function Home() {
     }
   }
   useEffect(() => {
-    A(window.innerWidth > 1050);
     refresh().catch(() => D(null));
     const signOut = (e: StorageEvent) => {
       if (e.key === "crmLogout") location.reload();
@@ -282,6 +301,7 @@ export default function Home() {
   }
   function interrupt() {
     stop();
+    planAbort.current?.abort();
     M(false);
     updateTurn({
       tool: undefined,
@@ -323,6 +343,8 @@ export default function Home() {
     showPage(i);
   }
   function showPage(i: number) {
+    setDepartment("");
+    setStateFilter("");
     setStaffRequest(undefined);
     setDirectoryOnly(false);
     setProfile(undefined);
@@ -383,7 +405,7 @@ export default function Home() {
       <div className="login">Opening workspace…</div>
     );
   const { patients, appointments, doctors, staff, tasks, user, today } = db;
-  const activeModel = db.ai ? (chosenModel ?? db.model) : "";
+  const modelUnavailable = !!activeModel && !db.models.includes(activeModel);
   const patient = (id: any) => patients.find((p: Row) => p.id == id)?.name;
   const doctor = (id: any) => doctors.find((p: Row) => p.id == id);
   const matches = (...args: any[]) =>
@@ -395,7 +417,10 @@ export default function Home() {
       : undefined;
   const isQueue = page === 7;
   const dayVisits = appointments.filter(
-    (a: Row) => a.day === (isQueue ? today : day),
+    (a: Row) =>
+      a.day === (isQueue ? today : day) &&
+      (!department || doctor(a.doctor)?.department === department) &&
+      (isQueue || !stateFilter || stateFilter === a.status),
   );
   const daily = dayVisits.filter(
     (a: Row) =>
@@ -507,6 +532,87 @@ export default function Home() {
     }
     if (key !== run.current) return;
     const missing = fields[t].filter((f: string) => !getValues(f));
+    // When a new booking or follow-up is complete, run the server review
+    // automatically. The user only has to press Confirm and save.
+    if (
+      !invalidStatus &&
+      !unavailable &&
+      !missing.length &&
+      !getValues("id") &&
+      forms[t]?.autoReview
+    ) {
+      updateTurn({ progress: "Checking the details…" });
+      try {
+        const values = getValues();
+        const snapshot = await api("review", {
+          data: values,
+          action: t,
+          ack,
+          assisted: true,
+        });
+        if (key !== run.current) {
+          api("discard", { key: snapshot.key }).catch(() => {});
+          return;
+        }
+        R(snapshot);
+        const known = latestDb.current || db;
+        const patient = (id: any) =>
+          known.patients.find((p: Row) => p.id == id)?.name;
+        const doctor = (id: any) => known.doctors.find((d: Row) => d.id == id);
+        const summary =
+          t === "Appointment"
+            ? patient(values.patient) +
+              " with Dr. " +
+              doctor(values.doctor)?.name +
+              " · " +
+              values.day +
+              " at " +
+              hour(values.slot) +
+              " IST."
+            : patient(values.patient) +
+              " · " +
+              values.title +
+              " · due " +
+              values.day +
+              ".";
+        updateTurn({
+          tool: receipt + "Ready for your confirmation",
+          confirm: !snapshot.approval,
+          details:
+            summary +
+            (snapshot.approval
+              ? " Type " +
+                snapshot.approval.word +
+                " in the review box, then confirm."
+              : " Press Confirm and save to finish. Nothing is saved until you do."),
+        });
+        F(false);
+        await wait(80);
+        const button = document.getElementById("field-review");
+        if (button && !snapshot.approval) {
+          button.scrollIntoView({ block: "nearest" });
+          button.focus({ preventScroll: true });
+          const rect = button.getBoundingClientRect();
+          C({
+            x: rect.x + Math.min(rect.width * 0.68, 200),
+            y: rect.y + 8,
+            field: "review",
+          });
+          await wait(reduce ? 0 : 2400);
+          if (key === run.current) C(null);
+        }
+        return;
+      } catch (e: any) {
+        if (key !== run.current) return;
+        updateTurn({
+          details:
+            (e?.message || "I couldn’t verify these details.") +
+            " Check the form, then press Review details.",
+        });
+        F(false);
+        return;
+      }
+    }
     if (!activeModel || invalidStatus || unavailable || missing.length) {
       const notice = invalidStatus
         ? "That status isn’t available for this visit. Check its date and current status."
@@ -566,7 +672,8 @@ export default function Home() {
   }
   async function ask(input: string, choice?: Choice) {
     const text = input.trim();
-    if (!text || busy || saving || review || replacement) return;
+    if (!text || busy || saving || review || replacement || modelUnavailable)
+      return;
     const hosted = !!activeModel && !choice && !secretPattern.test(text);
     const local = hosted
       ? ""
@@ -601,7 +708,7 @@ export default function Home() {
     pending.current = controller;
     F(true);
     try {
-      // A picked record refines the existing tool call locally. Never send its label to NVIDIA.
+      // A picked record refines the existing tool call locally. Keep its label private.
       let model: Row = choice?.kind === "select" ? choice.decision : {};
       const payload = {
         message: text,
@@ -618,10 +725,7 @@ export default function Home() {
         } catch (error) {
           if (key === run.current)
             updateTurn({
-              providerError:
-                error instanceof ApiError && error.status === 502
-                  ? "The model couldn’t interpret this request. Try rephrasing it."
-                  : "NVIDIA unavailable. No action taken.",
+              providerError: inferenceError(error, activeModel),
             });
           return;
         }
@@ -630,6 +734,22 @@ export default function Home() {
           updateTurn({ progress: "Checking the workspace…" });
       }
       const intent = local || model.intent;
+      stepResult.current = "blocked";
+      if (model.intent === "Plan" && Array.isArray(model.steps)) {
+        updateTurn({
+          reply: model.reply || "Here’s my plan.",
+          provider: modelInfo[activeModel]?.label,
+          tool: "Planned " + model.steps.length + " steps",
+        });
+        chatHistory.current = recentExchanges([
+          ...chatHistory.current,
+          { question, answer: model.reply || "Plan" },
+        ]);
+        stepResult.current = "done";
+        F(false);
+        void startPlan(text, model.steps);
+        return;
+      }
       const conversational = [
         "Chat",
         "Help",
@@ -663,6 +783,14 @@ export default function Home() {
         registration,
         choice,
       );
+      stepResult.current =
+        result.mode === "collect" ||
+        result.options?.length ||
+        (result.schedule && (result.issue || intent === "Appointment"))
+          ? "input"
+          : result.issue
+            ? "blocked"
+            : undefined;
       let provider: string | undefined;
       let details: string | undefined;
       if (hosted) {
@@ -678,10 +806,7 @@ export default function Home() {
           } catch (error) {
             if (key === run.current)
               updateTurn({
-                providerError:
-                  error instanceof ApiError && error.status === 502
-                    ? "The model couldn’t interpret this request. Try rephrasing it."
-                    : "NVIDIA unavailable. No action taken.",
+                providerError: inferenceError(error, activeModel),
               });
             return;
           }
@@ -691,9 +816,7 @@ export default function Home() {
           result.reply = response.reply;
         }
         if (summary || intent === "Chat") {
-          provider = activeModel.includes("bolt")
-            ? "NVIDIA · Bolt"
-            : "NVIDIA · Lightning";
+          provider = modelInfo[activeModel].label;
           chatHistory.current = recentExchanges([
             ...chatHistory.current,
             { question, answer: result.reply },
@@ -758,11 +881,7 @@ export default function Home() {
             updateTurn({
               tool: done ? "Walkthrough finished" : "Walkthrough closed",
               details: done ? notes : undefined,
-              provider: done
-                ? activeModel.includes("bolt")
-                  ? "NVIDIA · Bolt"
-                  : "NVIDIA · Lightning"
-                : undefined,
+              provider: done ? modelInfo[activeModel].label : undefined,
             });
             if (done)
               chatHistory.current = recentExchanges([
@@ -898,6 +1017,7 @@ export default function Home() {
         Complete: "Follow-up #" + result.id + " completed.",
       };
       const saved = receipt[type] || type + " #" + result.id + " saved.";
+      draftOutcome.current = "done";
       if (assisted)
         updateTurn({
           reply: saved,
@@ -918,6 +1038,8 @@ export default function Home() {
         setScope("Open");
       }
       S("");
+      setStateFilter("");
+      setDepartment("");
       close(true);
       if (next) {
         updateTurn({ tool: saved + " Preparing appointment…" });
@@ -945,8 +1067,58 @@ export default function Home() {
       V(false);
     }
   }
+  askRef.current = ask;
+  // Run one planned step through the normal pipeline and wait until it is
+  // fully finished, including any draft the user still has to confirm.
+  async function performStep(decision: Row, signal: AbortSignal) {
+    const idle = () =>
+      !live.current.busy &&
+      !live.current.saving &&
+      !live.current.type &&
+      !live.current.review &&
+      !live.current.replacement;
+    await until(idle, signal);
+    stepResult.current = undefined;
+    draftOutcome.current = undefined;
+    await askRef.current?.(stepCommand(decision), {
+      kind: "select",
+      decision,
+    });
+    await wait(80);
+    const opened = !!(live.current.type || live.current.review);
+    await until(idle, signal);
+    if (stepResult.current) return stepResult.current;
+    if (opened) return draftOutcome.current ?? "cancelled";
+    return "done" as StepOutcome;
+  }
+  async function startPlan(goal: string, decisions: Row[], from?: AgentPlan) {
+    planAbort.current?.abort();
+    const controller = new AbortController();
+    planAbort.current = controller;
+    const start = from
+      ? from.steps.findIndex((s) => s.status === "waiting") + 1
+      : 0;
+    const base: AgentPlan = from
+      ? {
+          ...from,
+          steps: from.steps.map((s) =>
+            s.status === "waiting"
+              ? { ...s, status: "done", note: undefined }
+              : s,
+          ),
+        }
+      : newPlan(goal, decisions);
+    await runPlan(
+      base,
+      (step) => performStep(step.decision, controller.signal),
+      setPlan,
+      controller.signal,
+      start,
+    ).catch(() => {});
+  }
   function cancelDraft() {
     if (saving) return;
+    draftOutcome.current = "cancelled";
     if (assisted)
       updateTurn({
         tool: "Cancelled",
@@ -954,25 +1126,84 @@ export default function Home() {
       });
     close();
   }
-  const stats = [
-    ["Appointments", CalendarDays],
-    ["New patients", UserPlus],
-    ["Waiting", Clock3],
-  ] as const;
   const readOnly = user.role === "Doctor";
+  const showList = page !== 0 && !(page === 1 && selected);
+  const additions =
+    !readOnly &&
+    ((showList && [1, 2, 4].includes(page)) ||
+      (page === 3 && user.role === "Admin"));
+  const latest = new Map<number, Row>();
+  for (const visit of appointments)
+    if (visit.status !== "Cancelled") latest.set(visit.patient, visit);
+  const departments = Array.from(
+    new Set<string>(doctors.map((d: Row) => d.department)),
+  ).sort();
+  const patientState = (p: Row) =>
+    p.created === today
+      ? "New today"
+      : latest.has(p.id)
+        ? "Has visits"
+        : "No visits";
+  const doctorState = (d: Row) => (d.active ? "Active" : "Inactive");
+  const statusOptions =
+    page === 2
+      ? statuses
+      : page === 3
+        ? ["Active", "Inactive"]
+        : ["New today", "Has visits", "No visits"];
+  const filter = (d: Row | undefined, status: string) =>
+    (!department || department === d?.department) &&
+    (!stateFilter || stateFilter === status);
+  const toggle = () => {
+    A(!side);
+    M(false);
+  };
   return (
-    <div className={"shell " + (side ? "withAI " : "") + (menu ? "menu" : "")}>
-      <nav inert={!!challenge}>
+    <div
+      className={"shell " + (side ? "withAI " : "") + (menu ? "menu" : "")}
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && menu) M(false);
+      }}
+    >
+      {menu && (
+        <button
+          className="scrim"
+          tabIndex={-1}
+          aria-label="Close navigation"
+          onClick={() => M(false)}
+        />
+      )}
+      <nav
+        inert={!!challenge}
+        aria-label="Workspace navigation"
+        onKeyDown={(e) => {
+          if (!menu || e.key !== "Tab") return;
+          const buttons = e.currentTarget.querySelectorAll("button");
+          const first = buttons[0],
+            last = buttons[buttons.length - 1];
+          if (e.shiftKey && e.target === first) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && e.target === last) {
+            e.preventDefault();
+            first.focus();
+          }
+        }}
+      >
         <div className="logo">
           <b />
           SysEngine
+          {menu && (
+            <button
+              className="mobile"
+              aria-label="Close menu"
+              onClick={() => M(false)}
+            >
+              <X />
+            </button>
+          )}
         </div>
-        <div className="org">
-          <Hospital size={18} />
-          City Hospital
-        </div>
-        <small>Workspace</small>
-        {[0, 1, 2, 7, 3, 4, 5, 6]
+        {[0, 2, 3, 1, 7, 4, 5, 6]
           .filter((i) => !readOnly || ![4, 5].includes(i))
           .map((i) => {
             const label = pages[i];
@@ -982,6 +1213,7 @@ export default function Home() {
                 key={label}
                 id={"nav-" + i}
                 className={page === i ? "active" : ""}
+                aria-current={page === i ? "page" : undefined}
                 onClick={() => go(i)}
               >
                 <Icon />
@@ -999,131 +1231,75 @@ export default function Home() {
             );
           })}
         <div className="grow" />
-        <button className="profile" onClick={() => go(6)}>
-          <Avatar name={user.name} />
-          <div>
-            {user.name}
-            <small>{user.role}</small>
-          </div>
-          <ChevronsUpDown />
+        <button className="cleo-launch" onClick={toggle}>
+          <Sparkles />
+          <strong>Cleo AI</strong>
+          <small>Search records, book visits and explore SysEngine.</small>
+          <b>
+            {side ? "Close assistant" : "Open assistant"}
+            <ArrowRight />
+          </b>
         </button>
+        <div className="org">
+          <Hospital /> City Hospital
+        </div>
       </nav>
-      <section>
-        <header inert={!!challenge}>
-          <button className="mobile" onClick={() => M(!menu)}>
-            <Menu />
-          </button>
-          <span>Workspace</span>
-          <ChevronRight size={14} />
-          {pages[page]}
-          <div className="grow" />
-          {offline && <small role="alert">Offline · Data may be stale</small>}
-          <button
-            title="Refresh records"
-            onClick={() => refresh().catch(() => {})}
-          >
-            <RefreshCw />
-          </button>
-          <button title="Toggle assistant" onClick={() => A(!side)}>
-            <PanelRight />
-          </button>
-        </header>
+      <section inert={menu}>
+        <WorkspaceHeader
+          key={page + ":" + !!selected}
+          {...{ db, menu, offline, refresh, search, side, toggle, go }}
+          setMenu={M}
+          challenge={!!challenge}
+          title={pages[page]}
+          local={showList && page !== 6}
+          setSearch={(value: string) => {
+            if (mark) interrupt();
+            S(value);
+          }}
+          queue={setQueueFilter}
+          scope={setScope}
+        />
         <main ref={main} inert={!!challenge}>
-          <div className="row heading">
-            <div>
-              <h1>{page === 0 ? "Overview" : pages[page]}</h1>
-              <span>
-                {page === 0 || isQueue
-                  ? new Date(today + "T12:00").toLocaleDateString("en-US", {
-                      weekday: "long",
-                      month: "long",
-                      day: "numeric",
-                      year: "numeric",
-                    })
-                  : "City Hospital"}
-              </span>
-            </div>
-            {!readOnly &&
-              !(page === 1 && selected) &&
-              [0, 1, 2, 4].includes(page) && (
-                <button
-                  className="primary"
-                  onClick={() =>
-                    page === 1
-                      ? open("Patient")
-                      : page === 4
-                        ? open("Follow-up")
-                        : open("Appointment", { day })
-                  }
-                >
-                  <Plus />{" "}
-                  {page === 1
-                    ? "Add patient"
-                    : page === 4
-                      ? "Add follow-up"
-                      : "New appointment"}
-                </button>
-              )}
-          </div>
-          {!page && (
-            <div className="stats">
-              {stats.map(([label, Icon], i) => {
-                const counts = Array.from({ length: 7 }, (_, j) => {
-                  const d = shift(today, j - 6);
-                  return i === 1
-                    ? patients.filter((p: Row) => p.created === d).length
-                    : appointments.filter(
-                        (a: Row) =>
-                          a.day === d &&
-                          (i === 2
-                            ? a.status === "Waiting"
-                            : a.status !== "Cancelled"),
-                      ).length;
-                });
-                return (
-                  <button
-                    key={label}
-                    className={"stat s" + i}
-                    onClick={() => {
-                      go(i === 1 ? 1 : i === 2 ? 7 : 2);
-                      if (i === 2) setQueueFilter("Waiting");
-                      if (i === 1) setScope("New today");
-                    }}
-                  >
-                    <div>
-                      <Icon />
-                      {label}
-                    </div>
-                    <strong>{counts[6]}</strong>
-                    <Spark values={counts} />
-                  </button>
-                );
-              })}
-            </div>
-          )}
-          {page === 1 && selected && (
-            <Timeline
-              db={db}
-              patient={selected}
-              open={open}
-              back={() => setProfile(undefined)}
-              readOnly={readOnly}
+          {page === 0 && (
+            <Dashboard
+              {...{ db, day, open, go }}
+              change={B}
+              queue={setQueueFilter}
+              scope={setScope}
             />
           )}
-          {!(page === 1 && selected) && (
-            <div className="box">
-              {page !== 6 && (
-                <div className="row tools">
-                  <h3>
-                    {!page
-                      ? "Appointments"
-                      : page === 2
-                        ? "Schedule"
-                        : pages[page]}
-                  </h3>
-                  {[0, 2].includes(page) && (
+          {showList && (additions || [1, 2, 3, 7].includes(page)) && (
+            <div className="row heading">
+              {[1, 2, 3, 7].includes(page) && (
+                <div className="filters">
+                  <select
+                    aria-label="Department"
+                    value={department}
+                    onChange={(e) => setDepartment(e.target.value)}
+                  >
+                    <option value="">Department</option>
+                    {departments.map((name) => (
+                      <option key={name}>{name}</option>
+                    ))}
+                  </select>
+                  {!isQueue && (
+                    <select
+                      aria-label="Status filter"
+                      value={stateFilter}
+                      onChange={(e) => setStateFilter(e.target.value)}
+                    >
+                      <option value="">Status</option>
+                      {statusOptions.map((s: string) => (
+                        <option key={s}>{s}</option>
+                      ))}
+                    </select>
+                  )}
+                  {page === 2 && (
                     <div className="date">
-                      <button onClick={() => B(shift(day, -1))}>
+                      <button
+                        aria-label="Previous day"
+                        onClick={() => B(shift(day, -1))}
+                      >
                         <ChevronLeft />
                       </button>
                       <label>
@@ -1136,27 +1312,73 @@ export default function Home() {
                           onChange={(e) => B(e.target.value || today)}
                         />
                       </label>
-                      <button onClick={() => B(shift(day, 1))}>
+                      <button
+                        aria-label="Next day"
+                        onClick={() => B(shift(day, 1))}
+                      >
                         <ChevronRight />
                       </button>
                     </div>
                   )}
-                  {page !== 0 && (
-                    <div className="search">
-                      <Search />
-                      <input
-                        placeholder="Search…"
-                        aria-label={"Search " + pages[page]}
-                        value={search}
-                        onChange={(e) => {
-                          if (mark) interrupt();
-                          S(e.target.value);
-                        }}
-                      />
-                    </div>
+                  {isQueue && <small>{format(today)}</small>}
+                  {(department || stateFilter) && (
+                    <button
+                      className="link"
+                      onClick={() => {
+                        setDepartment("");
+                        setStateFilter("");
+                      }}
+                    >
+                      Clear filters
+                    </button>
                   )}
                 </div>
               )}
+              {additions && (
+                <button
+                  className="primary"
+                  onClick={() => {
+                    if (page === 3) {
+                      go(5);
+                      setStaffRequest({ role: "Doctor", department });
+                    } else if (page === 1) open("Patient");
+                    else if (page === 4) open("Follow-up");
+                    else open("Appointment", { day });
+                  }}
+                >
+                  <Plus />
+                  {page === 1
+                    ? "Add patient"
+                    : page === 4
+                      ? "Add follow-up"
+                      : page === 3
+                        ? "Add doctor"
+                        : "New appointment"}
+                </button>
+              )}
+            </div>
+          )}
+          {page === 1 && selected && (
+            <Timeline
+              db={db}
+              patient={selected}
+              open={open}
+              back={() => setProfile(undefined)}
+              readOnly={readOnly}
+            />
+          )}
+          {page === 3 && (
+            <Doctors
+              db={db}
+              doctors={doctors.filter(
+                (d: Row) =>
+                  matches(d.name, d.department) && filter(d, doctorState(d)),
+              )}
+              book={(doctor: number) => open("Appointment", { doctor })}
+            />
+          )}
+          {showList && page !== 3 && (
+            <div className={"box list-page page-" + page}>
               {page === 1 && scope === "New today" && (
                 <button onClick={() => setScope("Open")}>
                   Registered today <X />
@@ -1191,21 +1413,41 @@ export default function Home() {
                   ))}
                 </div>
               )}
-              {[0, 2, 7].includes(page) && (
+              {[2, 7].includes(page) && (
                 <Table
-                  headings={["Time", "Patient", "Doctor", "Status", ""]}
+                  key={[
+                    page,
+                    day,
+                    department,
+                    stateFilter,
+                    search,
+                    queueFilter,
+                  ].join("/")}
+                  headings={[
+                    "Patient name",
+                    "Date",
+                    "Time",
+                    "Department",
+                    "Doctor name",
+                    "Status",
+                    "Action",
+                  ]}
                   rows={daily.map((a: Row) => (
                     <tr key={a.id} onClick={() => open("Appointment", a)}>
-                      <td>{hour(a.slot)}</td>
                       <td>
                         <div className="person">
                           <Avatar name={patient(a.patient)} id={a.patient} />
                           {patient(a.patient)}
                         </div>
                       </td>
+                      <td>{format(a.day)}</td>
+                      <td>{hour(a.slot)}</td>
+                      <td>{doctor(a.doctor).department}</td>
                       <td>
-                        Dr. {doctor(a.doctor).name}
-                        <small>{doctor(a.doctor).department}</small>
+                        <div className="clinician">
+                          <Portrait doctor={doctor(a.doctor)} demo={db.demo} />
+                          Dr. {doctor(a.doctor).name}
+                        </div>
                       </td>
                       <td>
                         <em className={"status t" + statuses.indexOf(a.status)}>
@@ -1240,6 +1482,9 @@ export default function Home() {
                           </button>
                         ) : (
                           <button aria-label="View appointment">
+                            {!readOnly && a.status === "Scheduled"
+                              ? "Reschedule"
+                              : "View"}{" "}
                             <ChevronRight />
                           </button>
                         )}
@@ -1250,10 +1495,23 @@ export default function Home() {
               )}
               {page === 1 && (
                 <Table
-                  headings={["Patient", "Phone", "Birth date", ""]}
+                  key={[page, scope, search, department, stateFilter].join("/")}
+                  headings={[
+                    "Patient name",
+                    "Phone",
+                    "Birth date",
+                    "Latest visit",
+                    "Doctor name",
+                    "Status",
+                    "Action",
+                  ]}
                   rows={patients
                     .filter(
                       (p: Row) =>
+                        filter(
+                          doctor(latest.get(p.id)?.doctor),
+                          patientState(p),
+                        ) &&
                         (scope !== "New today" || p.created === today) &&
                         (search.startsWith("#")
                           ? search === "#" + p.id
@@ -1276,6 +1534,38 @@ export default function Home() {
                         <td>{directoryOnly ? "Private" : p.phone}</td>
                         <td>{directoryOnly ? "Private" : p.dob}</td>
                         <td>
+                          {latest.has(p.id)
+                            ? format(latest.get(p.id).day)
+                            : "—"}
+                        </td>
+                        <td>
+                          {latest.has(p.id) ? (
+                            <div className="clinician">
+                              <Portrait
+                                doctor={doctor(latest.get(p.id).doctor)}
+                                demo={db.demo}
+                              />
+                              Dr. {doctor(latest.get(p.id).doctor).name}
+                            </div>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                        <td>
+                          <em
+                            className={
+                              "status " +
+                              (p.created === today
+                                ? "t0"
+                                : latest.has(p.id)
+                                  ? "t3"
+                                  : "neutral")
+                            }
+                          >
+                            {patientState(p)}
+                          </em>
+                        </td>
+                        <td>
                           <button
                             disabled={readOnly}
                             onClick={() =>
@@ -1290,36 +1580,13 @@ export default function Home() {
                     ))}
                 />
               )}
-              {page === 3 && (
-                <Table
-                  headings={["Doctor", "Department", "Hours", ""]}
-                  rows={doctors
-                    .filter((d: Row) => matches(d.name, d.department))
-                    .map((d: Row) => (
-                      <tr key={d.id}>
-                        <td>Dr. {d.name}</td>
-                        <td>{d.department}</td>
-                        <td>9 AM – 5 PM</td>
-                        <td>
-                          <button
-                            disabled={readOnly || !d.active}
-                            onClick={() =>
-                              open("Appointment", { doctor: d.id })
-                            }
-                          >
-                            Book
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                />
-              )}
               {page === 4 && (
                 <DueFilters {...{ scope, setScope, tasks, today, user }} />
               )}
               {page === 4 && (
                 <Table
-                  headings={["Patient", "Task", "Assigned to", "Due", ""]}
+                  key={[page, scope, search].join("/")}
+                  headings={["Patient", "Task", "Assigned to", "Due", "Action"]}
                   rows={tasks
                     .filter((t: Row) => matchesTask(t, scope, today, user))
                     .filter((t: Row) =>
@@ -1636,9 +1903,25 @@ export default function Home() {
                 busy={busy}
                 registration={registration}
                 ask={!type && !saving ? ask : undefined}
+                confirmation={
+                  review && type && !challenge && !direct && !saving
+                    ? {
+                        onConfirm: () => submit(getValues()),
+                        onCancel: cancelDraft,
+                      }
+                    : undefined
+                }
               />
             )}
           </div>
+          {plan && (
+            <AgentPlanCard
+              plan={plan}
+              onStop={interrupt}
+              onResume={() => startPlan(plan.goal, [], plan)}
+              onDismiss={() => setPlan(undefined)}
+            />
+          )}
           {busy && (
             <button className="stop-agent" onClick={interrupt}>
               Stop agent
@@ -1678,7 +1961,7 @@ export default function Home() {
             <div className="row">
               <small title={activeModel || "Local commands only"}>
                 <Sparkles />
-                {db.ai ? (
+                {db.ai || modelUnavailable ? (
                   <select
                     className="model"
                     aria-label="Assistant model"
@@ -1689,9 +1972,14 @@ export default function Home() {
                       chatHistory.current = [];
                     }}
                   >
+                    {modelUnavailable && (
+                      <option disabled value={activeModel}>
+                        Choose a model
+                      </option>
+                    )}
                     {db.models.map((id: string) => (
                       <option key={id} value={id}>
-                        NVIDIA · {id.includes("bolt") ? "Bolt" : "Lightning"}
+                        {modelInfo[id].label}
                       </option>
                     ))}
                     <option value="">Local only</option>
@@ -1702,16 +1990,25 @@ export default function Home() {
               </small>
               <button
                 className="primary"
-                disabled={busy || saving || !!review || !msg.trim()}
+                disabled={
+                  busy || saving || !!review || modelUnavailable || !msg.trim()
+                }
                 aria-label="Send"
               >
                 <ArrowUp />
               </button>
             </div>
-            {activeModel && (
-              <small className="provider-info">
-                Chats go to NVIDIA. Use fictional data only.
+            {modelUnavailable ? (
+              <small role="status">
+                This model is no longer configured. Choose another option.
               </small>
+            ) : (
+              activeModel && (
+                <small className="provider-info">
+                  Chats go to {modelInfo[activeModel].provider}. Use fictional
+                  data only.
+                </small>
+              )
             )}
           </form>
         </aside>
@@ -1746,7 +2043,7 @@ export default function Home() {
               d="M2 3Q1 1 4 2L29 12Q32 14 28 15L17 18 13 30Q12 33 10 29Z"
               stroke="white"
               strokeWidth="2.5"
-              fill="#8264ff"
+              fill="#3264ec"
             />
           </svg>
           <b>{cursor.field === "approval" ? "Your turn" : "Cleo"}</b>
@@ -1756,19 +2053,73 @@ export default function Home() {
   );
 }
 function Table({ headings, rows }: Row) {
+  const [current, jump] = useState(0);
+  const [size, resize] = useState(10);
+  const total = Math.ceil(rows.length / size);
+  const index = Math.max(0, Math.min(current, total - 1));
   return (
-    <div className="scroll">
-      <table>
-        <thead>
-          <tr>
-            {headings.map((h: string) => (
-              <th key={h}>{h}</th>
+    <>
+      <div className="scroll">
+        <table>
+          <thead>
+            <tr>
+              {headings.map((h: string) => (
+                <th key={h}>{h}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>{rows.slice(index * size, index * size + size)}</tbody>
+        </table>
+        {!rows.length && <p className="pad">No matching records</p>}
+      </div>
+      {rows.length > 0 && (
+        <div className="pagination">
+          <select
+            value={size}
+            aria-label="Rows per page"
+            onChange={(e) => {
+              resize(+e.target.value);
+              jump(0);
+            }}
+          >
+            {[10, 25, 50].map((n) => (
+              <option key={n}>{n}</option>
             ))}
-          </tr>
-        </thead>
-        <tbody>{rows}</tbody>
-      </table>
-      {!rows.length && <p className="pad">No matching records</p>}
-    </div>
+          </select>
+          <span>
+            {index * size + 1}–{Math.min((index + 1) * size, rows.length)} of{" "}
+            {rows.length}
+          </span>
+          <div className="grow" />
+          <button
+            aria-label="Previous page"
+            disabled={!index}
+            onClick={() => jump(index - 1)}
+          >
+            <ChevronLeft />
+          </button>
+          {Array.from({ length: total }, (_, i) => i)
+            .filter(
+              (i) => i === 0 || i === total - 1 || Math.abs(i - index) <= 1,
+            )
+            .map((i) => (
+              <button
+                aria-current={index === i ? "page" : undefined}
+                key={i}
+                onClick={() => jump(i)}
+              >
+                {i + 1}
+              </button>
+            ))}
+          <button
+            aria-label="Next page"
+            disabled={index === total - 1}
+            onClick={() => jump(index + 1)}
+          >
+            <ChevronRight />
+          </button>
+        </div>
+      )}
+    </>
   );
 }

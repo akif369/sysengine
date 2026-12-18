@@ -6,7 +6,7 @@ RUN npm ci --no-audit --no-fund
 FROM packages AS server
 ENV NODE_ENV=production TZ=Asia/Kolkata
 COPY api.mjs common.mjs auth.mjs operations.mjs extract.mjs migrate.mjs bootstrap.mjs ./
-COPY app/workflow.mjs app/
+COPY app/workflow.mjs app/models.mjs app/
 COPY sql sql
 USER node
 CMD ["node","api.mjs"]

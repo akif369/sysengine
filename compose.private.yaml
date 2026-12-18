@@ -35,6 +35,8 @@ services:
       PGDATABASE: crm
       PGUSER: crm_api
       PGPASSWORD: ${CRM_RUNTIME_PASSWORD:?Set CRM_RUNTIME_PASSWORD}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      CRM_LOCAL_ONLY: ${CRM_LOCAL_ONLY:-false}
       NVIDIA_API_KEY: ${NVIDIA_API_KEY:-}
       NVIDIA_MODEL: ${NVIDIA_MODEL:-nvidia/nemotron-3.5-lightning-30b-a3b}
     depends_on:

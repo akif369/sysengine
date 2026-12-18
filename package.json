@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "node smoke.mjs && node operations-test.mjs && node assistant-test.mjs && node workflow-test.mjs",
+    "test": "node --test provider-test.mjs && node smoke.mjs && node operations-test.mjs && node assistant-test.mjs && node workflow-test.mjs && node dashboard-test.mjs",
     "check": "tsc --noEmit"
   },
   "keywords": [],

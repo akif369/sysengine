@@ -11,6 +11,7 @@ try {
   await page.getByText(/Demo workspace/).waitFor();
   await page.fill("[name=password]", "demo1234");
   await page.getByText("Sign in", { exact: true }).click();
+  await page.getByRole("button", { name: "Toggle assistant" }).click();
   await page.locator("textarea").waitFor();
   const post = async (path, data = {}) =>
     page.request.post(base + "/api/" + path, {
@@ -61,11 +62,10 @@ try {
   await click("Review details");
   await page.fill("#approval-phrase", "confirm");
   await click("Confirm and save");
-  await page.locator("#field-slot").waitFor();
+  // Cleo fills the linked booking and opens the review on its own.
+  await page.locator(".dialog").getByText("2:00 PM").waitFor();
+  assert.ok((await page.locator(".dialog").innerText()).includes(day));
   await page.locator("#field-review:enabled").waitFor();
-  assert.equal(await page.inputValue("#field-slot"), "14:00");
-  assert.equal(await page.inputValue("#field-day"), day);
-  await click("Review details");
   await click("Confirm and save");
   await page.locator(".dialog").waitFor({ state: "hidden" });
   const result = await getData();

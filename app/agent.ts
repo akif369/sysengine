@@ -1,3 +1,6 @@
+// Accepts common misspellings such as "tommarow", "tomorow" or "tmrw".
+import { tomorrowWord, parseTime, parseDay } from "./engine";
+export { tomorrowWord };
 export function shift(day: string, n: number) {
   return new Date(Date.parse(day) + n * 86400000).toISOString().slice(0, 10);
 }
@@ -60,15 +63,18 @@ export function parse(
       ).padStart(2, "0") +
       ":" +
       (time[2] || "00")
-    : extra.slot;
-  const day = /tomorrow/i.test(text)
+    : extra.slot || parseTime(text.replace(raw || "", ""));
+  const day = tomorrowWord.test(text)
     ? shift(today, 1)
     : /yesterday/i.test(text)
       ? shift(today, -1)
       : /today/i.test(text)
         ? today
         : text.replace(raw || "", "").match(/\d{4}-\d\d-\d\d/)?.[0] ||
-          extra.day;
+          extra.day ||
+          (current === "Patient" || type === "Patient"
+            ? undefined
+            : parseDay(text.replace(raw || "", ""), today));
   const doc = (
     extra.doctorName ||
     lower.match(/(?:dr\.?|doctor)\s+([a-z]+)/)?.[1] ||

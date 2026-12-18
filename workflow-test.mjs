@@ -25,6 +25,7 @@ try {
   const click = (name) =>
     page.getByRole("button", { name, exact: true }).first().click();
   await click("Sign in");
+  await page.getByRole("button", { name: "Toggle assistant" }).click();
   await page.locator("textarea").waitFor();
   const initial = await post("data");
   if (initial.ai) await page.getByLabel("Assistant model").selectOption("");
@@ -42,14 +43,14 @@ try {
   }
   const title = () => page.locator("h1").innerText();
   await ask("hi");
-  assert.equal(await title(), "Overview");
+  assert.equal(await title(), "Dashboard");
   assert.equal(
     await turn.locator(".agent-wait,.schedule-card,.tool-note").count(),
     0,
   );
   await ask("i want check how many appoint avaible");
   assert.match(await turn.innerText(), /open slot/);
-  assert.equal(await title(), "Overview");
+  assert.equal(await title(), "Dashboard");
   await ask("What about tomorrow?");
   const day = new Date(Date.parse(initial.today) + 86400000)
     .toISOString()
@@ -67,7 +68,7 @@ try {
     Math.min(4, reserved.length),
   );
   if (reserved.length > 4) {
-    await click("Next results");
+    await turn.getByRole("button", { name: "Next results" }).click();
     assert.equal(
       await turn.locator(".visit-result").count(),
       Math.min(4, reserved.length - 4),
@@ -85,11 +86,11 @@ try {
   assert.equal(await page.inputValue("#field-day"), day);
   await click("Cancel");
   await ask("Open dashboard");
-  assert.equal(await title(), "Overview");
+  assert.equal(await title(), "Dashboard");
   assert.equal(await turn.locator("p").count(), 0);
   assert.match(await turn.innerText(), /Opened Dashboard/);
   await ask("Show appointments in chat");
-  assert.equal(await title(), "Overview");
+  assert.equal(await title(), "Dashboard");
   assert.ok((await turn.locator(".visit-result").count()) > 0);
   await page.screenshot({ path: "chat-visits.png" });
   await ask("Open appointments and tell me how many are booked today");

@@ -1,4 +1,5 @@
-// Live NVIDIA browser test. Synthetic messages, no form submissions or record changes.
+// Live browser test. Synthetic messages, no form submissions or record changes.
+import { claude, lightning } from "./app/models.mjs";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import { guideTargets } from "./app/workflow.mjs";
@@ -23,9 +24,10 @@ try {
   assert.equal((await api("config")).demo, true);
   await api("login", { name: "Anika Rao", password: "demo1234" });
   await page.goto(base, { timeout: 60000 });
+  await page.getByRole("button", { name: "Toggle assistant" }).click();
   await page
     .getByLabel("Assistant model")
-    .selectOption({ label: "NVIDIA · Lightning" });
+    .selectOption(process.argv.includes("--claude") ? claude : lightning);
   const send = async (text) => {
     const model = page.waitForResponse(
       (r) => r.url().endsWith("/api/parse") && r.ok(),

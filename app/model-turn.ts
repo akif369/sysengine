@@ -1,6 +1,19 @@
 import type { Interaction } from "./interaction";
 import type { Row } from "./client";
-import { api } from "./client";
+import { api, ApiError } from "./client";
+import { modelInfo } from "./models.mjs";
+
+export function inferenceError(error: unknown, model: string) {
+  if (error instanceof ApiError) {
+    if (error.status === 402)
+      return "Claude needs more Anthropic API credits. Ask your administrator to add credits, then retry. No action taken.";
+    if (error.status === 422)
+      return "Claude declined this request. No action taken.";
+    if (error.status === 502)
+      return "The model couldn’t interpret this request. Try rephrasing it.";
+  }
+  return modelInfo[model].provider + " unavailable. No action taken.";
+}
 
 // Provider context comes only from the user's messages and model-authored text.
 // Local result cards, form contents and confirmations never enter this history.

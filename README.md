@@ -17,11 +17,23 @@ Administrators can create and disable accounts under Staff. A doctor account als
 
 ## Working with Cleo
 
-Open **AI Assistant** and say “hi” for a conversational greeting. Questions stay in chat. “Open appointments” takes you to the schedule, and “Open appointments and tell me how many are booked today” does both.
+Choose **Open assistant** in the sidebar or the sparkle button in the header and say “hi” for a conversational greeting. Questions stay in chat. “Open appointments” takes you to the schedule, and “Open appointments and tell me how many are booked today” does both.
 
-With either NVIDIA model, try “Open Doctors and type hello”, “Show me your cursor” or “Walk me through the application”. The model chooses a search field or a sequence of controls available to your role and writes each tooltip. The hand moves between actual controls. Use **Next**, **Back** and **Finish** at your own pace. Press **Escape**, click **Stop agent** or interact with the workspace to take over. Search changes the visible filter. Walkthrough steps can navigate and highlight controls without submitting forms or opening patient histories. Reduced motion skips the movement and types the whole filter at once.
+With Claude or an NVIDIA model, try “Open Doctors and type hello”, “Show me your cursor” or “Walk me through the application”. The model chooses a search field or a sequence of controls available to your role and writes each tooltip. The hand moves between actual controls. Use **Next**, **Back** and **Finish** at your own pace. Press **Escape**, click **Stop agent** or interact with the workspace to take over. Search changes the visible filter. Walkthrough steps can navigate and highlight controls without submitting forms or opening patient histories. Reduced motion skips the movement and types the whole filter at once.
 
 Ask “How many appointments are available tomorrow?” to compare **Booked** and **Available** in chat. Availability counts future half-hour slots per active doctor in hospital time. Two doctors free at the same time count as two slots. Select a doctor and time to start a draft. Cleo rechecks the slot first. A draft does not reserve a slot.
+
+Booking is agentic. Say “Book Dr Anjali for John Smith tomorrow at 10 am” and Cleo finds the doctor and patient, checks the slot, fills the form and runs the server review itself. Your only step is **Confirm and save**. If the time is outside 9 AM–5 PM or already taken, Cleo shows that doctor’s open times; pick one and it prepares the booking again. If the patient isn’t registered, Cleo offers **Register … and book**, asks only for the phone number and date of birth, then books the visit for your confirmation. Names, dates and times are matched loosely: “Dr Anjli”, “pirya sharma”, “tommaorow”, “next monday”, “19 dec”, “10:00pm” and “at 3” all resolve. When the time is missing Cleo shows the doctor’s open times instead of opening an incomplete form. Confirm in the dialog or with **Confirm and save** right in the chat.
+
+### Multi-step plans (Claude or NVIDIA)
+
+Ask for several things at once, for example “Book Priya Sharma with Dr Shah tomorrow at 2 pm, add a follow-up to call her, then show the queue”. The model returns a plan; the **Cleo is working** card lists each step and ticks it off. Each step runs through the same checks as a typed request, and every change stops for your confirmation before the next step starts. If a step needs an answer (a missing time, an unregistered patient) the plan waits; answer, then press **Continue plan**. **Stop plan**, **Stop agent** or Escape stops it. The model still receives no database rows: names and times are resolved locally in the browser.
+
+The engine lives in `app/engine.ts`: page, modal and form registries, tolerant resolvers, plan state and the step runner.
+
+### Live reload on Windows
+
+Docker Desktop doesn’t pass file changes from a Windows folder into containers. `compose.yaml` turns on polling for the web container. After editing `api.mjs`, `extract.mjs` or `operations.mjs`, run `docker compose restart api`.
 
 “Add a new patient” starts an in-chat checklist. Supply the full name, phone number and birth date together or across messages. Use YYYY-MM-DD for dates. Cleo asks only for missing details before filling the editable form. **Open form** lets you finish manually. **Cancel** discards the partial registration. Use **Keep draft** or **Use new details** when a chat instruction would replace an existing form field.
 
@@ -45,23 +57,25 @@ Patient deletion is admin-only and blocked for patients with appointments or rem
 
 The typed prompt for viewing private information is an assistant safeguard. The regular authenticated workspace still loads the fields each role can see and manual access works as before. The Assisted source on audit entries is a client label. The API decides when confirmation is required independently of that label.
 
-## NVIDIA assistant
+## Claude and NVIDIA setup
 
-The model picker below the message box offers **NVIDIA · Lightning** (default), **NVIDIA · Bolt** and **Local only**. Model choices apply until the page reloads. Lightning and Bolt use the NVIDIA-hosted Nemotron 3.5 models. Set `NVIDIA_MODEL` to `nvidia/nemotron-3.5-lightning-30b-a3b` or `nvidia/nemotron-3.5-bolt-e4b` to select the server default.
+Cleo defaults to **Claude Sonnet 5.5** (`claude-sonnet-5-5`) whenever the API has an Anthropic key. Create `~/.config/sysengine/anthropic.env` in the host user's home directory with one line, `ANTHROPIC_API_KEY=your-key`. Use a funded Anthropic API account. Set `ANTHROPIC_ENV_FILE` to override the file path. Requests use the [Anthropic Messages API with structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs).
 
-The demo API reads `NVIDIA_API_KEY` from `~/.config/sysengine/nvidia.env` in the host user's home directory. Keep the file outside the repository and restrict access to your account. Set `NVIDIA_ENV_FILE` to override this location. After changing the key, run `docker compose up -d --no-deps --force-recreate api` and refresh the browser. Treat Docker environment and configuration dumps as sensitive.
+The picker below the message box lists configured providers and **Local only**. If NVIDIA is the only configured provider, it defaults to **NVIDIA · Lightning**. Use `NVIDIA_MODEL=nvidia/nemotron-3.5-bolt-e4b` to prefer **NVIDIA · Bolt** among NVIDIA models. Model choices apply until the page reloads.
 
-With either NVIDIA model selected, each ordinary message goes to the model first. It can answer directly, choose a lookup in chat, navigate, do both, or propose a change. The app checks the request against the signed-in workspace. For a lookup or draft, the model receives a limited result and writes the reply. The app displays matching records, options, validation messages and receipts separately. The model has no SQL, arbitrary browser scripting, credential or approval tools.
+The demo API reads `NVIDIA_API_KEY` from `~/.config/sysengine/nvidia.env` in the host user's home directory. Keep both files outside the repository and restrict access to your account. Set `NVIDIA_ENV_FILE` to override this location. After changing either key, run `docker compose up -d --no-deps --force-recreate api` and refresh the browser. Treat Docker environment and configuration dumps as sensitive.
 
-**Use fictional data only with hosted models.** NVIDIA receives typed text, up to six recent user and model exchanges, the date, role, current page, form type, prior topic and names of collected fields. Tool summaries may include an action, outcome, counts, date and missing field labels. The app does not attach database rows, saved form contents or approval inputs. Messages you type can contain sensitive information. Keep secrets and real patient data out of chat. Starting a new chat or switching models clears the history sent on the next turn.
+With a hosted model selected, each ordinary message goes to the model first. It can answer directly, choose a lookup in chat, navigate, do both, or propose a change. The app checks the request against the signed-in workspace. For a lookup or draft, the model receives a limited result and writes the reply. The app displays matching records, options, validation messages and receipts separately. The model has no SQL, arbitrary browser scripting, credential or approval tools.
 
-Choose **Local only** for rule-based commands within the CRM. Without a key, or with `CRM_LOCAL_ONLY=true` in the demo Compose environment, this is the only mode. If a hosted request fails, the assistant offers a retry and leaves the workspace unchanged. The private deployment uses separate credentials and does not load the demo key file.
+**Use fictional data only with hosted models.** The selected provider (Anthropic or NVIDIA) receives typed text, up to six recent user and model exchanges, the date, role, current page, form type, prior topic and names of collected fields. Tool summaries may include an action, outcome, counts, date and missing field labels. The app does not attach database rows, saved form contents or approval inputs. Messages you type can contain sensitive information. Keep secrets and real patient data out of chat. Starting a new chat or switching models clears the history sent on the next turn.
+
+Choose **Local only** for rule-based commands within the CRM. Without a key, or with `CRM_LOCAL_ONLY=true` in the Compose environment, this is the only mode. If a hosted request fails, the assistant offers a retry and leaves the workspace unchanged. It never automatically sends the request to a second provider. The private deployment uses separate credentials and does not load the demo key files.
 
 ## Private Compose deployment
 
 This is a separate single-hospital configuration for evaluation behind an HTTPS reverse proxy. It uses a compiled Next.js image, a separate PostgreSQL volume and a database login for the API with limited table grants. The default Compose project remains a local demo.
 
-1. Copy `.env.example` to `.env.private` and generate three distinct random passwords of 15–128 characters. Keep this file private. The administrator name and password are used only to initialize a fresh installation. Leave `NVIDIA_API_KEY` blank for local command handling.
+1. Copy `.env.example` to `.env.private` and generate three distinct random passwords of 15–128 characters. Keep this file private. The administrator name and password are used only to initialize a fresh installation. Set `ANTHROPIC_API_KEY` in `.env.private` to enable Claude. Leave both provider keys blank for local command handling.
 2. Run `docker compose --env-file .env.private -f compose.private.yaml up -d --build --wait`. The web listener defaults to loopback port 3100. The API and database have no published ports.
 3. Configure HTTPS on your own hostname and route it to the web listener. The private session cookie requires a secure context. Request `/api/health` to check database connectivity.
 4. Sign in as the configured administrator. Add doctors and receptionists under Staff. Remove the bootstrap password from the environment file after setup and recreate the migration container. Keep database credentials for subsequent starts.
@@ -84,8 +98,10 @@ docker compose -p sysengine-test down
 
 The suite checks assistant drafts, cancellation, conflicts, role restrictions, disabled sessions, stale edits, repeated confirmations, visit progression, follow-ups, conversational lookups, typed approval, linked-record protection, deletion and mobile layout. `private-check.mjs` is a separate integration test for a fresh disposable private stack. It requires `PRIVATE_PORT` and `CRM_ADMIN_PASSWORD` in the process environment, assumes the default administrator name and writes fictional records.
 
+Run `node --test provider-test.mjs` for offline provider checks. With a funded Anthropic key and the demo running, `node claude-test.mjs` sends a single greeting, checks the Claude default and verifies that the reply came from the API. Insufficient credits produce a nonzero exit even if the billing notice works. Run `node cursor-test.mjs --claude` for the live Claude search and walkthrough checks. Live checks use API credits.
+
 For an optional live demo check with both NVIDIA models enabled, run `node nvidia-test.mjs` against the NVIDIA-enabled demo with `CRM_TEST_URL` set to its URL. It uses fictional inputs to check both models, conversation history, a budget question, appointment results, navigation, patient intake, account drafting, local commands and a simulated outage. It makes no patient, visit or account changes. Run `node cursor-test.mjs` on the same demo for a live check of the model’s search and guide actions, including mobile layout and interruption.
 
 ## Design
 
-Adapted the [Linear guide from awesome-design-md](https://github.com/voltagent/awesome-design-md/blob/main/design-md/linear.app/DESIGN.md) with Inter, charcoal panels and lavender controls. Cleo uses a white-outlined pointer and an attached name tag inspired by the reference image. Motion respects reduced motion preferences.
+[DESIGN.md](./DESIGN.md) records the hospital interface conventions adapted from the [Bitbucket analysis in awesome-design-md](https://github.com/VoltAgent/awesome-design-md/blob/main/design-md/bitbucket/DESIGN.md) and the hospital dashboard references. Generated portraits are limited to the six fictional demo doctors. The assistant starts collapsed. Open it from the sidebar or the sparkle button in the header.
