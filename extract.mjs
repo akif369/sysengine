@@ -9,7 +9,7 @@ import {
 import {
   claude,
   lightning,
-  bolt,
+  nvidiaModels,
   modelInfo,
   secretPattern,
 } from "./app/models.mjs";
@@ -19,10 +19,10 @@ const anthropicKey = !localOnly && process.env.ANTHROPIC_API_KEY?.trim();
 const nvidiaKey = !localOnly && process.env.NVIDIA_API_KEY?.trim();
 export const models = [
   ...(anthropicKey ? [claude] : []),
-  ...(nvidiaKey ? [lightning, bolt] : []),
+  ...(nvidiaKey ? nvidiaModels : []),
 ];
 export const model = nvidiaKey
-  ? z.enum([lightning, bolt]).parse(process.env.NVIDIA_MODEL || lightning)
+  ? z.enum(nvidiaModels).parse(process.env.NVIDIA_MODEL || lightning)
   : anthropicKey
     ? claude
     : null;

@@ -8,29 +8,28 @@ import type { Mark } from "../workspace-cursor";
 import { observe } from "./observe";
 import { act, pause, type Action } from "./act";
 
-function lookup(
-  a: Extract<Action, { action: "patients" | "availability" }>,
+function searchPatients(query: string, db: Row) {
+  const normalize = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
+  const term = normalize(query);
+  const matches = db.patients.filter(
+    (p: Row) =>
+      normalize(p.name).includes(term) ||
+      p.phone.includes(term) ||
+      "#" + p.id === term,
+  );
+  return {
+    query,
+    total: matches.length,
+    matches: matches
+      .slice(0, 10)
+      .map(({ id, name, phone, dob }: Row) => ({ id, name, phone, dob })),
+  };
+}
+
+function lookupAvailability(
+  a: Extract<Action, { action: "availability" }>,
   db: Row,
 ) {
-  if (a.action === "patients") {
-    const term = a.query.toLowerCase();
-    const people = db.patients.filter(
-      (p: Row) =>
-        p.name.toLowerCase().includes(term) ||
-        p.phone.includes(term) ||
-        "#" + p.id === term,
-    );
-    return (
-      "Patient matches (" +
-      people.length +
-      "): " +
-      JSON.stringify(
-        people
-          .slice(0, 10)
-          .map(({ id, name, phone, dob }: Row) => ({ id, name, phone, dob })),
-      )
-    );
-  }
   const { availability, openCount, visits } = scheduleFor(
     db,
     a.day,
@@ -57,8 +56,11 @@ type Events = {
 
 export function useScreenAgent({ update, state, showChat, reduce }: Events) {
   const history = useRef<Exchange[]>([]);
-  const continuation = useRef<string[]>([]);
-  const answers = useRef<string[]>([]);
+  const continuation = useRef<{
+    steps: string[];
+    answers: string[];
+    queries: string[];
+  }>(undefined);
   const controller = useRef<AbortController>(null);
   const receipt = useRef("");
   const [running, setRunning] = useState(false);
@@ -110,10 +112,17 @@ export function useScreenAgent({ update, state, showChat, reduce }: Events) {
     controller.current = task;
     receipt.current = "";
     setRunning(true);
-    const steps = continuation.current;
-    const taskMessages = [...answers.current, message].slice(-6);
-    answers.current = [];
-    continuation.current = [];
+    const { steps, answers, queries } = continuation.current ?? {
+      steps: [],
+      answers: [],
+      queries: [],
+    };
+    const taskMessages = [...answers, message].slice(-6);
+    continuation.current = undefined;
+    // Keep the question attached to its answer across navigation and follow-ups.
+    // Rebuild the results from the refreshed workspace after a confirmed save.
+    let source = state().db.patients;
+    let searches = queries.map((query) => searchPatients(query, state().db));
     const activity: string[] = [];
     const report = (progress: string) => {
       setProgress(progress);
@@ -172,6 +181,10 @@ export function useScreenAgent({ update, state, showChat, reduce }: Events) {
           await pause(100, signal);
         }
         const snapshot = observe();
+        if (source !== state().db.patients) {
+          source = state().db.patients;
+          searches = queries.map((query) => searchPatients(query, state().db));
+        }
         report("Choosing the next action…");
         const a: Action = await api(
           "agent",
@@ -180,6 +193,7 @@ export function useScreenAgent({ update, state, showChat, reduce }: Events) {
             message,
             history: history.current,
             taskMessages,
+            patientSearches: searches,
             steps: steps.slice(-16),
             screen: snapshot.screen,
           },
@@ -207,8 +221,11 @@ export function useScreenAgent({ update, state, showChat, reduce }: Events) {
         }
         if (a.action === "ask" || a.action === "done") {
           if (a.action === "ask") {
-            continuation.current = steps.slice(-12);
-            answers.current = taskMessages;
+            continuation.current = {
+              steps: steps.slice(-12),
+              answers: taskMessages,
+              queries,
+            };
           }
           finish(
             a.message,
@@ -217,13 +234,31 @@ export function useScreenAgent({ update, state, showChat, reduce }: Events) {
           showChat(true);
           return;
         }
-        if (a.action === "availability" || a.action === "patients") {
-          const result = lookup(a, state().db);
+        if (a.action === "patients") {
+          const result = searchPatients(a.query, state().db);
+          queries.push(a.query);
+          searches.push(result);
+          if (queries.length > 6) {
+            queries.shift();
+            searches.shift();
+          }
           record(
-            result,
-            a.action === "patients"
-              ? "Searched patients · " + a.query
-              : "Checked availability · " + a.day,
+            "Searched patients · " + a.query,
+            "Searched patients · " +
+              a.query +
+              " · " +
+              (result.total === 0
+                ? "No matches"
+                : result.total === 1
+                  ? "1 match"
+                  : result.total + " matches"),
+          );
+          continue;
+        }
+        if (a.action === "availability") {
+          record(
+            lookupAvailability(a, state().db),
+            "Checked availability · " + a.day,
           );
           continue;
         }
@@ -291,8 +326,7 @@ export function useScreenAgent({ update, state, showChat, reduce }: Events) {
     reset: () => {
       stop();
       history.current = [];
-      continuation.current = [];
-      answers.current = [];
+      continuation.current = undefined;
     },
   };
 }

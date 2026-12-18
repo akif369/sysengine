@@ -71,7 +71,7 @@ The typed prompt for viewing private information is an assistant safeguard. The 
 
 Cleo defaults to **NVIDIA · Lightning** when an NVIDIA key is configured. Claude Sonnet 5.5 remains available through the previous command and plan interface. Create `~/.config/sysengine/anthropic.env` in the host user's home directory with one line, `ANTHROPIC_API_KEY=your-key`. Use a funded Anthropic API account. Set `ANTHROPIC_ENV_FILE` to override the file path. Requests use the [Anthropic Messages API with structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs).
 
-The picker below the message box lists configured providers and **Local only**. Use `NVIDIA_MODEL=nvidia/nemotron-3.5-bolt-e4b` to prefer **NVIDIA · Bolt** among NVIDIA models. Model choices apply until the page reloads.
+The picker below the message box lists configured providers and **Local only**. Select **NVIDIA · Super VL 120B** for [Nemotron 3.5 Super VL 120B A12B](https://build.nvidia.com/nvidia/nemotron-3.5-super-vl-120b-a12b/apireference). Cleo uses the same text description of the workspace for all NVIDIA models. Model choices apply until the page reloads. To set a different default, use `NVIDIA_MODEL=nvidia/nemotron-3.5-super-vl-120b-a12b` or `NVIDIA_MODEL=nvidia/nemotron-3.5-bolt-e4b`.
 
 The demo API reads `NVIDIA_API_KEY` from `~/.config/sysengine/nvidia.env` in the host user's home directory. Keep both files outside the repository and restrict access to your account. Set `NVIDIA_ENV_FILE` to override this location. After changing either key, run `docker compose up -d --no-deps --force-recreate api` and refresh the browser. Treat Docker environment and configuration dumps as sensitive.
 
@@ -108,7 +108,7 @@ The suite checks assistant drafts, cancellation, conflicts, role restrictions, d
 
 Run `node --test provider-test.mjs` for offline provider checks. With a funded Anthropic key and the demo running, `node claude-test.mjs` sends a single greeting, selects Claude and verifies that the reply came from the API. Insufficient credits produce a nonzero exit even if the billing notice works. Run `node cursor-test.mjs --claude` for the live Claude search and walkthrough checks. Live checks use API credits.
 
-For an optional live demo check with both NVIDIA models enabled, run `node nvidia-test.mjs` against the NVIDIA-enabled demo with `CRM_TEST_URL` set to its URL. It uses fictional inputs to check both models, conversation history, a budget question, appointment results, navigation, patient intake, account drafting, local commands and a simulated outage. It makes no patient, visit or account changes. Run `node cursor-test.mjs` on the same demo for a live check of the model’s search and guide actions, including mobile layout and interruption.
+Run `node agent-test.mjs --super-vl` for browser checks with simulated responses. For an optional live Super VL registration check, use `node agent-test.mjs --live --super-vl` against the NVIDIA-enabled demo. Run `node nvidia-test.mjs` to check all three NVIDIA models. These live tests use API quota, fictional workspace data and simulated saves.
 
 ## Design
 

@@ -1,7 +1,7 @@
 // Offline contract tests. No external calls or database operations.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { claude, lightning, bolt } from "./app/models.mjs";
+import { claude, lightning, bolt, superVL } from "./app/models.mjs";
 
 const user = { role: "Receptionist" };
 const chat = { intent: "Chat", reply: "A synthetic answer" };
@@ -21,7 +21,7 @@ test("Claude contract, validated CRM actions and provider isolation", async (t) 
   const { model, models, extract } = await import("./extract.mjs");
   assert.equal(model, lightning);
   const asClaude = (body, actor) => extract({ ...body, model: claude }, actor);
-  assert.deepEqual(models, [claude, lightning, bolt]);
+  assert.deepEqual(models, [claude, lightning, bolt, superVL]);
   let reply = completed(chat);
   const calls = [];
   t.mock.method(globalThis, "fetch", async (url, init) => {
@@ -120,6 +120,9 @@ test("Claude contract, validated CRM actions and provider isolation", async (t) 
   delete process.env.ANTHROPIC_API_KEY;
   const nvidia = await import("./extract.mjs?nvidia");
   assert.equal(nvidia.model, lightning);
+  process.env.NVIDIA_MODEL = superVL;
+  assert.equal((await import("./extract.mjs?super-vl")).model, superVL);
+  delete process.env.NVIDIA_MODEL;
   await assert.rejects(nvidia.extract({ message, model: claude }, user));
   process.env.ANTHROPIC_API_KEY = "fixture-a";
   delete process.env.NVIDIA_API_KEY;
@@ -179,7 +182,20 @@ test("NVIDIA screen tools validate the target, value, privacy and model", async 
   await assert.rejects(run({ model: claude }));
   await assert.rejects(run({ message: "password: never-send-this" }));
   await assert.rejects(run({ screen: { ...screen, session: "do not send" } }));
+  action = { action: "click", target: 4 };
+  for (const message of [
+    "hi",
+    "HI!",
+    "Hello, Cleo 👋",
+    "good morning",
+    "thanks",
+  ]) {
+    const reply = await run({ message, steps: ["Opened a patient form"] });
+    assert.equal(reply.action, "done");
+    assert.ok(reply.message);
+  }
   assert.equal(calls.length, 0);
+  assert.deepEqual(await run({ message: "Hi, click Review details" }), action);
   for (action of [
     { action: "click", target: 3 },
     { action: "press", target: 3, key: "Enter" },
@@ -225,4 +241,29 @@ test("NVIDIA screen tools validate the target, value, privacy and model", async 
     action,
   );
   assert.ok(calls.every((c) => c.model === lightning));
+  action = { action: "click", target: 4 };
+  assert.deepEqual(await run({ model: superVL }), action);
+  assert.equal(calls.at(-1).model, "nvidia/nemotron-3.5-super-vl-120b-a12b");
+
+  const conditional = {
+    message: "Book for Maxwell Robert, create if missing",
+    model: superVL,
+    screen: {
+      page: "Patients",
+      text: "Robert #20",
+      controls: [{ id: 7, kind: "button", label: "Add patient" }],
+    },
+    patientSearches: [{ query: "Maxwell Robert", total: 0, matches: [] }],
+  };
+  action = { action: "patients", query: "maxwell   ROBERT" };
+  const beforeRepeat = calls.length;
+  const clarification = await run(conditional);
+  assert.equal(calls.length, beforeRepeat + 2);
+  assert.equal(clarification.action, "ask");
+  assert.match(clarification.message, /Maxwell Robert/);
+  assert.match(calls.at(-1).messages.at(-1).content, /search is complete/);
+  action = { action: "patients", query: "another name" };
+  assert.deepEqual(await run(conditional), action);
+  action = { action: "click", target: 7 };
+  assert.deepEqual(await run(conditional), action);
 });

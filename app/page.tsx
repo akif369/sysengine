@@ -33,7 +33,7 @@ import type { Topic } from "./assistant";
 import { slots } from "./schedule";
 import { classify, resolveInteraction, type Choice } from "./interaction";
 import type { Registration } from "./registration";
-import { modelInfo, secretPattern } from "./models.mjs";
+import { modelInfo, secretPattern, socialReply } from "./models.mjs";
 import {
   inference,
   inferenceError,
@@ -723,17 +723,18 @@ export default function Home() {
       return;
     if (nvidia) {
       const withheld = secretPattern.test(text);
+      const reply = withheld
+        ? "Keep passwords and keys out of chat. Enter them yourself in the workspace."
+        : socialReply(text);
       setThread((old) => [
         ...old.slice(-19),
         {
           question: withheld ? "[Private message withheld]" : text,
-          reply: withheld
-            ? "Keep passwords and keys out of chat. Enter them yourself in the workspace."
-            : undefined,
+          reply,
         },
       ]);
       G("");
-      if (!withheld) {
+      if (!reply) {
         if (type) setAssisted(true);
         await screen.start(text, activeModel);
       }

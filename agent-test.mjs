@@ -2,10 +2,15 @@
 // No real review, confirmation, staff change, or password request leaves this page.
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
-import { lightning, bolt } from "./app/models.mjs";
+import { lightning, bolt, superVL, nvidiaModels } from "./app/models.mjs";
 const base = process.env.CRM_TEST_URL || "http://localhost:3000";
 const live = process.argv.includes("--live");
-const model = process.argv.includes("--bolt") ? bolt : lightning;
+const conditional = process.argv.includes("--conditional");
+const model = process.argv.includes("--super-vl")
+  ? superVL
+  : process.argv.includes("--bolt")
+    ? bolt
+    : lightning;
 const today = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
 const tomorrow = new Date(Date.parse(today) + 86400000)
   .toISOString()
@@ -16,8 +21,8 @@ const db = {
   today,
   time: "08:00",
   ai: true,
-  models: [lightning, bolt],
-  model,
+  models: nvidiaModels,
+  model: lightning,
   patients: [
     {
       id: 20,
@@ -36,6 +41,15 @@ const db = {
   tasks: [],
   audit: [],
 };
+if (conditional) {
+  db.patients[0].name = "Robert";
+  db.doctors.push({
+    id: 6,
+    name: "Sarah Thomas",
+    department: "Pediatrics",
+    active: true,
+  });
+}
 const browser = await chromium.launch({ channel: "chrome" });
 const page = await browser.newPage({
   viewport: { width: 1440, height: 900 },
@@ -129,6 +143,9 @@ try {
   });
   await page.goto(base, { timeout: 90000 });
   await page.getByRole("button", { name: "Toggle assistant" }).click();
+  const picker = page.getByLabel("Assistant model");
+  await picker.selectOption(model);
+  assert.equal(await picker.inputValue(), model);
   const send = async (text) => {
     await page.fill("textarea", text);
     await page.locator("textarea").press("Enter");
@@ -158,7 +175,57 @@ try {
       .filter({ hasText: "Confirm and save" })
       .click();
   };
-  if (live && process.argv.includes("--cursor")) {
+  if (live && conditional) {
+    if (!process.argv.includes("--dashboard"))
+      await page.locator("#nav-1").click();
+    await send(
+      "book appointment for maxwell robert if no record create new paitnent and book for dr sarah thomas",
+    );
+    const turn = page.locator(".turn").last();
+    const waitForQuestion = async (pattern) => {
+      await turn.locator("p,.fallback").first().waitFor();
+      const reply = await turn.locator("p,.fallback").first().innerText();
+      assert.doesNotMatch(
+        reply,
+        /kept trying|limit and stopped|Retry request/i,
+      );
+      assert.match(reply, pattern);
+    };
+    await waitForQuestion(/phone|birth|DOB|mobile|contact/i);
+    assert.ok(
+      (await turn
+        .locator(".agent-actions li")
+        .filter({ hasText: /Searched patients/i })
+        .count()) <= 1,
+    );
+    await send("Phone 0000000038, DOB 1996-04-09");
+    await page
+      .locator("#approval-phrase")
+      .or(turn.locator("p,.fallback"))
+      .first()
+      .waitFor();
+    assert.equal(review?.action, "Patient", await turn.innerText());
+    assert.match(review.data.name, /^maxwell robert$/i);
+    assert.equal(review.data.phone, "0000000038");
+    assert.equal(review.data.dob, "1996-04-09");
+    await page.fill("#approval-phrase", "CONFIRM");
+    await confirm();
+    await page.locator("#approval-phrase").waitFor({ state: "hidden" });
+    await waitForQuestion(/time|when|date|day/i);
+    await send("Tomorrow at 2 PM");
+    await page
+      .locator("#field-review:has-text('Confirm and save')")
+      .or(turn.locator("p,.fallback"))
+      .first()
+      .waitFor();
+    assert.equal(review?.action, "Appointment", await turn.innerText());
+    assert.equal(+review.data.patient, 21);
+    assert.equal(+review.data.doctor, 6);
+    assert.equal(review.data.day, tomorrow);
+    assert.equal(review.data.slot, "14:00");
+    assert.equal(confirmed, 1);
+    console.log("PASS conditional registration and booking");
+  } else if (live && process.argv.includes("--cursor")) {
     await page.emulateMedia({ reducedMotion: "no-preference" });
     await send("Open Doctors and search for hello.");
     await page.locator(".cleo-hand").waitFor();
@@ -230,9 +297,27 @@ try {
     await page.locator(".stop-agent").click();
     console.log("PASS live NVIDIA", model);
   } else {
+    const greet = async (message) => {
+      const before = calls.length;
+      await send(message);
+      const turn = page.locator(".turn").last();
+      await turn.getByText(message, { exact: true }).waitFor();
+      await idle();
+      assert.equal(calls.length, before);
+      assert.match(await turn.locator("p").innerText(), /Hi|Hello/);
+      assert.equal(await turn.locator(".agent-actions").count(), 0);
+    };
+    await greet("hi");
+    assert.equal(await page.locator("h1").innerText(), "Dashboard");
+    assert.equal(await page.locator(".dialog, .cleo-hand").count(), 0);
+    console.log("PASS greeting stays in chat without screen access");
     script.push(
+      () => ({ action: "patients", query: "Akif Anvar" }),
       step("Patients"),
       (b) => {
+        assert.deepEqual(b.patientSearches, [
+          { query: "Akif Anvar", total: 0, matches: [] },
+        ]);
         assert.match(b.screen.text, /0000001234/);
         assert.match(b.screen.text, /1992/);
         return step("Add patient")(b);
@@ -250,15 +335,20 @@ try {
     );
     await page.getByText(/Is this a different patient/).waitFor();
     await idle();
+    await greet("Hello, Cleo! 👋");
+    assert.equal(await page.inputValue("#field-name"), "Akif Anvar");
     script.push(
       (b) => {
         assert.match(b.history[0].question, /tommarow/);
+        assert.equal(b.patientSearches[0].total, 0);
         return step("Phone number", "type", "0000000038")(b);
       },
       step("Date of birth", "type", "1996-04-09"),
       submit,
       (b) => {
         assert.match(b.steps.join(" "), /Confirmed by user/);
+        assert.equal(b.patientSearches[0].total, 1);
+        assert.equal(b.patientSearches[0].matches[0].id, 21);
         return step("Appointments")(b);
       },
       step("New appointment"),
@@ -296,7 +386,10 @@ try {
       "PASS registration, duplicate, questions, linked booking and human reviews",
     );
     script.push(
-      step("Staff"),
+      (b) => {
+        assert.deepEqual(b.patientSearches, []);
+        return step("Staff")(b);
+      },
       step("Add staff"),
       step("Initial password", "type", "never-send-this"),
       step("Type CONFIRM to create this account", "type", "CONFIRM"),
@@ -320,14 +413,15 @@ try {
     await idle();
     console.log("PASS protected fields and repetition limit");
     await page.setViewportSize({ width: 390, height: 844 });
+    await greet("Hey there!");
     script.push(
       step("Navigation"),
       step("Doctors"),
       step("Search Doctors", "type", "test"),
       done,
     );
-    await send("mobile navigation");
-    await page.getByText("mobile navigation").waitFor();
+    await send("Hi, open Doctors and search for test");
+    await page.getByText("Hi, open Doctors and search for test").waitFor();
     await idle();
     assert.equal(
       await page.inputValue('[aria-label="Search Doctors"]'),
@@ -373,6 +467,8 @@ try {
     await page.reload();
     await page.locator("#nav-3").click();
     await page.getByRole("button", { name: "Toggle assistant" }).click();
+    assert.equal(await picker.inputValue(), lightning);
+    await picker.selectOption(model);
     script.push(step("Search Doctors", "type", "interrupt this long search"));
     await send("test incremental typing");
     await page.waitForFunction(() =>
