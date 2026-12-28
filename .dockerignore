@@ -1,7 +1,9 @@
 *
 !app/
-!sql/
-!*.mjs
+!server/
+!shared/
+server/db/seed.mjs
+!next.config.mjs
 !package.json
 !package-lock.json
 !tsconfig.json

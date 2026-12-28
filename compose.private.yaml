@@ -26,7 +26,7 @@ services:
       CRM_ADMIN_NAME: ${CRM_ADMIN_NAME:-Administrator}
       CRM_ADMIN_PASSWORD: ${CRM_ADMIN_PASSWORD:-}
       CRM_RUNTIME_PASSWORD: ${CRM_RUNTIME_PASSWORD:?Set CRM_RUNTIME_PASSWORD}
-    command: sh -c "node migrate.mjs && node bootstrap.mjs"
+    command: sh -c "node server/db/migrate.mjs && node server/db/bootstrap.mjs"
   api:
     build: {context: .,target: server}
     restart: unless-stopped

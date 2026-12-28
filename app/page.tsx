@@ -28,40 +28,40 @@ import {
   BookOpen,
   Printer,
 } from "lucide-react";
-import { useTheme, usePreferences, displayDate, displayTime } from "./preferences";
-import { phoneDigits, phoneKey } from "./patient-details.mjs";
-import { OpdSlip } from "./opd-slip";
-import { TokenDisplay, tokenText, inQueue, longWait } from "./opd-queue";
-import { walkthrough } from "./walkthrough";
-import { useAttachment, ImageTools } from "./vision";
-import { runCursor, WorkspaceCursor, type Mark } from "./workspace-cursor";
+import { useTheme, usePreferences, displayDate, displayTime } from "./components/preferences";
+import { phoneDigits, phoneKey } from "../shared/patient-details.mjs";
+import { OpdSlip } from "./components/opd-slip";
+import { TokenDisplay, tokenText, inQueue, longWait } from "./components/opd-queue";
+import { walkthrough } from "./assistant/walkthrough";
+import { useAttachment, ImageTools } from "./components/vision";
+import { runCursor, WorkspaceCursor, type Mark } from "./components/workspace-cursor";
 import { useScreenAgent } from "./agent/loop";
-import { shift, wait } from "./agent";
-import type { Topic } from "./assistant";
-import { slots } from "./schedule";
-import { classify, resolveInteraction, type Choice } from "./interaction";
-import type { Registration } from "./registration";
+import { shift, wait } from "./assistant/parse";
+import type { Topic } from "./assistant/assistant";
+import { slots } from "./lib/schedule";
+import { classify, resolveInteraction, type Choice } from "./assistant/interaction";
+import type { Registration } from "./assistant/registration";
 import {
   agentModels,
   modelInfo,
   secretPattern,
   socialReply,
   superVL,
-} from "./models.mjs";
+} from "../shared/models.mjs";
 import {
   inference,
   inferenceError,
   recentExchanges,
   toolSummary,
   type Exchange,
-} from "./model-turn";
+} from "./assistant/model-turn";
 import {
   AgentPlanCard,
   ApprovalBox,
   Conversation,
   DraftChoice,
   type Turn,
-} from "./conversation";
+} from "./components/conversation";
 import {
   forms,
   newPlan,
@@ -70,16 +70,16 @@ import {
   until,
   type AgentPlan,
   type StepOutcome,
-} from "./engine";
-import { api, ApiError, Row } from "./client";
-import { Login, Staff, Account } from "./accounts";
-import { statuses, transitions, reserved, queueActions } from "./workflow.mjs";
-import "./operations.css";
-import { Timeline, DueFilters, matchesTask } from "./timeline";
-import { Dashboard, Doctors, Portrait } from "./dashboard";
-import { WorkspaceHeader } from "./workspace-header";
-import "./hospital.css";
-import "./settings.css";
+} from "./assistant/engine";
+import { api, ApiError, Row } from "./lib/client";
+import { Login, Staff, Account } from "./components/accounts";
+import { statuses, transitions, reserved, queueActions } from "../shared/workflow.mjs";
+import "./styles/operations.css";
+import { Timeline, DueFilters, matchesTask } from "./components/timeline";
+import { Dashboard, Doctors, Portrait } from "./components/dashboard";
+import { WorkspaceHeader } from "./components/workspace-header";
+import "./styles/hospital.css";
+import "./styles/settings.css";
 const pages = [
   "Dashboard",
   "Patients",
@@ -1865,7 +1865,7 @@ export default function Home() {
                           </button>
                         )}
                         {!["Cancelled", "No show"].includes(a.status) && (
-                          <button data-human="" title={a.opd_token ? "Print OPD token slip" : "Print appointment slip"}
+                          <button className="print-slip" title={a.opd_token ? "Print OPD token slip" : "Print appointment slip"}
                             aria-label={"Print slip for appointment #" + a.id}
                             onClick={e=>{e.stopPropagation();setSlipId(a.id);}}>
                             <Printer />
@@ -2020,7 +2020,15 @@ export default function Home() {
                   }
                 />
               )}
-              {page === 6 && <Account {...db} {...{theme,settings,saving}} review={requestApproval} />}
+              {page === 6 && (
+                <Account
+                  {...db}
+                  {...{ theme, settings, saving }}
+                  review={(action: string, data: Row) =>
+                    requestApproval(action, data, screen.current())
+                  }
+                />
+              )}
             </div>
           )}
         </main>

@@ -1,6 +1,6 @@
 import type { z } from "zod";
-import type { actionSchema } from "./schema.mjs";
-import { keystroke, travel, type Mark } from "../workspace-cursor";
+import type { actionSchema } from "../../shared/agent-schema.mjs";
+import { keystroke, travel, type Mark } from "../components/workspace-cursor";
 import type { Snapshot } from "./observe";
 
 export type Action = z.output<typeof actionSchema>;

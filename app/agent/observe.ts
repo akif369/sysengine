@@ -4,9 +4,12 @@ const excluded =
   ".cleo-launch,.agent-toggle,.ai-icon,[inert],[hidden],[aria-hidden=true],details:not([open])";
 
 function roots() {
-  const modal = document.querySelector<HTMLElement>(
-    ".shell .dialog, .shell.menu nav",
-  );
+  // Slips and the token board open above the workspace and block the rest of it.
+  const modal =
+    document.querySelector<HTMLElement>(
+      ".opd-preview[open], .token-board[open]",
+    ) ??
+    document.querySelector<HTMLElement>(".shell .dialog, .shell.menu nav");
   if (modal) return [modal];
   return Array.from(
     document.querySelectorAll<HTMLElement>(
@@ -58,6 +61,7 @@ function describe(el: Control, id: number, agentFocus?: HTMLElement) {
           : el.value.slice(0, 800)
         : el.getAttribute("aria-current") ||
           el.getAttribute("aria-pressed") ||
+          el.getAttribute("aria-checked") ||
           (el.classList.contains("chosen") ? "active" : undefined);
   let choices: string | undefined;
   if (kind === "select" && el instanceof HTMLSelectElement) {

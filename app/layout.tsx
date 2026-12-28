@@ -1,5 +1,5 @@
 import "@fontsource-variable/inter";
-import "./style.css";
+import "./styles/style.css";
 export const metadata = { title: "SysEngine · Hospital CRM" };
 // Apply the device theme before first paint, including on the sign-in screen.
 const themeScript = `(() => {

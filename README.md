@@ -2,6 +2,26 @@
 
 Local development demo with fictional records. Run `docker compose up -d --build` and open [localhost:3000](http://localhost:3000). The first launch installs packages in a Docker volume, applies Drizzle migrations and runs the idempotent demo seed. Check `docker compose logs install migrate api web` if startup is slow. Stop with `docker compose down`. The PostgreSQL data volume survives this command.
 
+## Project layout
+
+```text
+app/                 Interface (Next.js)
+  page.tsx           The workspace: pages, forms and chat
+  agent/             Cleo's screen agent: observe, act, loop
+  assistant/         Command assistant used by Claude Sonnet 5.5 and Local only
+  components/        Dashboard, settings, chat, queue, slips and other parts
+  lib/               API client and schedule rules
+  styles/            CSS and the demo portraits
+server/              API (Fastify): sign-in, records, saving and AI model calls
+  db/                Migrations, first-run setup and demo seed
+shared/              Rules used by both the interface and the API
+claude-connector/    Standalone server that runs the Claude CLI
+tests/               Browser, API and offline checks. Run them from the project root
+docs/                Architecture, design conventions and the original plan
+```
+
+[docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) explains how the application and Cleo work. Test screenshots and logs belong in `cache/`, which Git ignores.
+
 ## Staff accounts
 
 Sign in with **Anika Rao** and `demo1234` in the demo. Use **Dev Malik** for administration or **Anjali Shah** for read-only access to her own appointments and patients. The three demo accounts share the initial password. Settings includes sign out, password changes and the latest 200 audit events for administrators. Staff names are unique sign-in identifiers.
@@ -33,7 +53,7 @@ If Cleo suggests an action, verify the names, numbers and dates, edit the reques
 
 ### Screen control (NVIDIA and Claude CLI)
 
-Select **NVIDIA · Lightning** or **Claude CLI** and try “Open Doctors and type hello” or “Register Akif Anvar and book with Dr Anjali tomorrow at 10 PM”. Cleo reads the active workspace or dialog, chooses one action, and reads the result before choosing again. It can click, type, select, press common keys, scroll, point, and look up patients or availability within your role. This is an in-app cursor. It cannot control the operating system, other tabs, the clipboard or arbitrary websites.
+Select **NVIDIA · Lightning** or **Claude CLI** and try “Open Doctors and type hello” or “Register Akif Anvar and book with Dr Anjali tomorrow at 10 PM”. Cleo reads the active workspace or dialog, chooses one action, and reads the result before choosing again. It can click, type, select, press common keys, scroll, point, and look up patients or availability within your role. That includes the theme, preferences, hospital profile, token display and printed slips, so “Change to dark mode” works from any page. Cleo signs you out only when your own message asks for it. Passwords, creating a staff account and the final confirmation on a review stay with you. This is an in-app cursor. It cannot control the operating system, other tabs, the clipboard or arbitrary websites.
 
 Watch the steps in chat. If Cleo asks for registration details, send the phone number (7–15 digits) and birth date together or in separate replies. Use DD-MM-YYYY or YYYY-MM-DD. For example, 07-01-2004 means 7 January 2004. If a time is unavailable, choose another available time. Check the actual form before confirming. A model can miss a detail or pick the wrong record. Each save requires a separate human review. Only a successful confirmation and refresh let Cleo continue a linked task.
 
@@ -53,11 +73,11 @@ Booking is agentic. Say “Book Dr Anjali for John Smith tomorrow at 10 am” an
 
 Ask for several things at once, for example “Book Priya Sharma with Dr Shah tomorrow at 2 pm, add a follow-up to call her, then show the queue”. The model returns a plan; the **Cleo is working** card lists each step and ticks it off. Each step runs through the same checks as a typed request, and every change stops for your confirmation before the next step starts. If a step needs an answer (a missing time, an unregistered patient) the plan waits; answer, then press **Continue plan**. **Stop plan**, **Stop agent** or Escape stops it. The model still receives no database rows: names and times are resolved locally in the browser.
 
-The engine lives in `app/engine.ts`: page, modal and form registries, tolerant resolvers, plan state and the step runner.
+The engine lives in `app/assistant/engine.ts`: page, modal and form registries, tolerant resolvers, plan state and the step runner.
 
 ### Live reload on Windows
 
-Docker Desktop doesn’t pass file changes from a Windows folder into containers. `compose.yaml` turns on polling for the web container. After editing `api.mjs`, `agent.mjs`, `extract.mjs` or `operations.mjs`, run `docker compose restart api`.
+Docker Desktop doesn’t pass file changes from a Windows folder into containers. `compose.yaml` turns on polling for the web container. After editing anything in `server/` or `shared/`, run `docker compose restart api`.
 
 In Local only and Claude Sonnet 5.5 modes, “Add a new patient” starts an in-chat checklist. Supply the full name, phone number and birth date together or across messages. Use YYYY-MM-DD for dates. Cleo asks only for missing details before filling the editable form. **Open form** lets you finish manually. **Cancel** discards the partial registration. Use **Keep draft** or **Use new details** when a chat instruction would replace an existing form field.
 
@@ -83,7 +103,7 @@ The review for viewing private information is an assistant safeguard. The regula
 
 ## Claude and NVIDIA setup
 
-**Claude CLI** is available as a separate model in Cleo. It operates the workspace through the same screen agent as the NVIDIA models. Image analysis still needs NVIDIA Super VL. Follow the [standalone connector setup](claude-connector/README.md) to issue an app key, start the host service and connect Sysengine or another backend. It supports OpenAI Chat Completions, Anthropic Messages and per-app usage limits. The demo API reads `~/.config/sysengine/claude-cli.env`. The private API accepts `CLAUDE_CLI_URL` and `CLAUDE_CLI_KEY` in `.env.private`. Run `node --test connector-test.mjs` to check the Sysengine integration offline.
+**Claude CLI** is available as a separate model in Cleo. It operates the workspace through the same screen agent as the NVIDIA models. Image analysis still needs NVIDIA Super VL. Follow the [standalone connector setup](claude-connector/README.md) to issue an app key, start the host service and connect Sysengine or another backend. It supports OpenAI Chat Completions, Anthropic Messages and per-app usage limits. The demo API reads `~/.config/sysengine/claude-cli.env`. The private API accepts `CLAUDE_CLI_URL` and `CLAUDE_CLI_KEY` in `.env.private`. Run `node --test tests/connector-test.mjs` to check the Sysengine integration offline.
 
 Cleo defaults to **NVIDIA · Lightning** when an NVIDIA key is configured. Claude Sonnet 5.5 remains available through the previous command and plan interface. Create `~/.config/sysengine/anthropic.env` in the host user's home directory with one line, `ANTHROPIC_API_KEY=your-key`. Use a funded Anthropic API account. Set `ANTHROPIC_ENV_FILE` to override the file path. Requests use the [Anthropic Messages API with structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs).
 
@@ -120,18 +140,20 @@ npm test
 docker compose -p sysengine-test down
 ```
 
-The suite checks assistant drafts, cancellation, conflicts, role restrictions, disabled sessions, stale edits, repeated confirmations, visit progression, follow-ups, conversational lookups, typed approval, linked-record protection, deletion and mobile layout. `private-check.mjs` is a separate integration test for a fresh disposable private stack. It requires `PRIVATE_PORT` and `CRM_ADMIN_PASSWORD` in the process environment, assumes the default administrator name and writes fictional records.
+The suite checks assistant drafts, cancellation, conflicts, role restrictions, disabled sessions, stale edits, repeated confirmations, visit progression, follow-ups, conversational lookups, typed approval, linked-record protection, deletion and mobile layout. `tests/private-check.mjs` is a separate integration test for a fresh disposable private stack. It requires `PRIVATE_PORT` and `CRM_ADMIN_PASSWORD` in the process environment, assumes the default administrator name and writes fictional records.
 
-Run `node --test provider-test.mjs` for offline provider checks. With a funded Anthropic key and the demo running, `node claude-test.mjs` sends a single greeting, selects Claude and verifies that the reply came from the API. Insufficient credits produce a nonzero exit even if the billing notice works. Run `node cursor-test.mjs --claude` for the live Claude search and walkthrough checks. Live checks use API credits.
+Run `node --test tests/provider-test.mjs` for offline provider checks. With a funded Anthropic key and the demo running, `node tests/claude-test.mjs` sends a single greeting, selects Claude and verifies that the reply came from the API. Insufficient credits produce a nonzero exit even if the billing notice works. Run `node tests/cursor-test.mjs --claude` for the live Claude search and walkthrough checks. Live checks use API credits.
 
-Run `node agent-test.mjs --super-vl` for browser checks with simulated responses. For an optional live Super VL registration check, use `node agent-test.mjs --live --super-vl` against the NVIDIA-enabled demo. Run `node nvidia-test.mjs` to check all three NVIDIA models. These live tests use API quota, fictional workspace data and simulated saves. Substitute `--claude-cli` for `--super-vl` to run the browser checks with Claude CLI. Live runs need the connector.
+Run `node tests/agent-test.mjs --super-vl` for browser checks with simulated responses. For an optional live Super VL registration check, use `node tests/agent-test.mjs --live --super-vl` against the NVIDIA-enabled demo. Run `node tests/nvidia-test.mjs` to check all three NVIDIA models. These live tests use API quota, fictional workspace data and simulated saves. Substitute `--claude-cli` for `--super-vl` to run the browser checks with Claude CLI. Live runs need the connector.
 
-Run `node agent-test.mjs --visual` for walkthrough, screenshot, upload, paste, search and registration checks with simulated responses. Add `--live --super-vl` for the live image and agent calls on fictional data.
+Run `node tests/agent-test.mjs --visual` for walkthrough, screenshot, upload, paste, search and registration checks with simulated responses. Add `--live --super-vl` for the live image and agent calls on fictional data.
 
-Run `node agent-test.mjs --focus` to test chat focus, simultaneous typing, virtual Tab, selection and manual edits. Add `--live` to check the Doctors tab request against NVIDIA.
+Run `node tests/agent-test.mjs --settings` to test the theme, preferences, hospital profile, token display, slip printing and sign out with simulated responses.
 
-To check registration followed by booking from the dashboard, run `node agent-test.mjs --live --conditional --dashboard --day-first --bolt`. Substitute `--lightning` or `--super-vl` to compare models. The default reply contains a number and a day-first date. Add `--labeled` for an explicit phone and DOB reply or `--split` for separate replies. The test checks both review forms and reports elapsed time. Allow for the demo's 60 agent requests per minute per user when running several cases.
+Run `node tests/agent-test.mjs --focus` to test chat focus, simultaneous typing, virtual Tab, selection and manual edits. Add `--live` to check the Doctors tab request against NVIDIA.
+
+To check registration followed by booking from the dashboard, run `node tests/agent-test.mjs --live --conditional --dashboard --day-first --bolt`. Substitute `--lightning` or `--super-vl` to compare models. The default reply contains a number and a day-first date. Add `--labeled` for an explicit phone and DOB reply or `--split` for separate replies. The test checks both review forms and reports elapsed time. Allow for the demo's 60 agent requests per minute per user when running several cases.
 
 ## Design
 
-[DESIGN.md](./DESIGN.md) records the hospital interface conventions adapted from the [Bitbucket analysis in awesome-design-md](https://github.com/VoltAgent/awesome-design-md/blob/main/design-md/bitbucket/DESIGN.md) and the hospital dashboard references. Generated portraits are limited to the six fictional demo doctors. The assistant starts collapsed. Open it from the sidebar or the sparkle button in the header.
+[DESIGN.md](./docs/DESIGN.md) records the hospital interface conventions adapted from the [Bitbucket analysis in awesome-design-md](https://github.com/VoltAgent/awesome-design-md/blob/main/design-md/bitbucket/DESIGN.md) and the hospital dashboard references. Generated portraits are limited to the six fictional demo doctors. The assistant starts collapsed. Open it from the sidebar or the sparkle button in the header.

@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { api, ApiError, type Row } from "../client";
-import { scheduleFor } from "../schedule";
-import { modelInfo } from "../models.mjs";
-import { phoneKey, registrationSource } from "../patient-details.mjs";
-import { recentExchanges, type Exchange } from "../model-turn";
-import type { Turn } from "../conversation";
-import type { StepStatus } from "../engine";
-import type { Mark } from "../workspace-cursor";
+import { api, ApiError, type Row } from "../lib/client";
+import { scheduleFor } from "../lib/schedule";
+import { modelInfo } from "../../shared/models.mjs";
+import { phoneKey, registrationSource } from "../../shared/patient-details.mjs";
+import { recentExchanges, type Exchange } from "../assistant/model-turn";
+import type { Turn } from "../components/conversation";
+import type { StepStatus } from "../assistant/engine";
+import type { Mark } from "../components/workspace-cursor";
 import { observe, type Snapshot } from "./observe";
 import { act, pause, type Action } from "./act";
 

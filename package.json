@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "node --test provider-test.mjs connector-test.mjs claude-connector/server.test.mjs && node agent-test.mjs && node agent-test.mjs --sequential --super-vl && node agent-test.mjs --dismiss --super-vl && node agent-test.mjs --spotlight && node agent-test.mjs --focus && node agent-test.mjs --visual && node smoke.mjs && node operations-test.mjs && node assistant-test.mjs && node workflow-test.mjs && node dashboard-test.mjs",
+    "test": "node --test tests/provider-test.mjs tests/connector-test.mjs claude-connector/server.test.mjs && node tests/agent-test.mjs && node tests/agent-test.mjs --sequential --super-vl && node tests/agent-test.mjs --dismiss --super-vl && node tests/agent-test.mjs --spotlight && node tests/agent-test.mjs --focus && node tests/agent-test.mjs --settings && node tests/agent-test.mjs --visual && node tests/smoke.mjs && node tests/operations-test.mjs && node tests/assistant-test.mjs && node tests/workflow-test.mjs && node tests/dashboard-test.mjs",
     "check": "tsc --noEmit"
   },
   "keywords": [],
