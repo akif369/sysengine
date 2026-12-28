@@ -32,6 +32,8 @@ services:
     env_file:
       - path: ${ANTHROPIC_ENV_FILE:-${USERPROFILE:-${HOME:-.}}/.config/sysengine/anthropic.env}
         required: false
+      - path: ${CLAUDE_CLI_ENV_FILE:-${USERPROFILE:-${HOME:-.}}/.config/sysengine/claude-cli.env}
+        required: false
       - path: ${NVIDIA_ENV_FILE:-${USERPROFILE:-${HOME:-.}}/.config/sysengine/nvidia.env}
         required: false
     depends_on:

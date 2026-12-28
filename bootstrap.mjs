@@ -28,6 +28,7 @@ try {
         end $$`;
       await db`grant usage on schema public to crm_api`;
       await db`grant select on installation to crm_api`;
+      await db`grant select,update on hospital to crm_api`;
       await db`grant select,insert,update on staff,patients,doctors,appointments,tasks to crm_api`;
       await db`grant select,insert on audit to crm_api`;
       await db`grant select,insert,update,delete on sessions,reviews to crm_api`;

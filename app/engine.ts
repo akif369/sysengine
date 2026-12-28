@@ -34,7 +34,7 @@ export const pageIndex = (name: string) =>
 // pauses while a user-owned modal (approval, walkthrough) is open.
 export const modals = {
   form: { selector: ".dialog", owner: "agent" },
-  approval: { selector: "#approval-phrase", owner: "user" },
+  approval: { selector: ".review-focus", owner: "user" },
   walkthrough: { selector: ".cleo-tip", owner: "user" },
   staffForm: { selector: ".staff-tools form", owner: "user" },
 } as const;

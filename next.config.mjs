@@ -2,6 +2,9 @@ export default {
   devIndicators: false,
   poweredByHeader: false,
   output: process.env.NODE_ENV === "production" ? "standalone" : undefined,
+  // Next stops proxied API calls after 30 seconds. Hosted models can take
+  // longer and the API already applies its own limits.
+  experimental: { proxyTimeout: 120000 },
   async headers() {
     return [
       {

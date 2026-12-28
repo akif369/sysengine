@@ -1,8 +1,9 @@
 import { useState, useEffect } from "react";
-import { LogOut, UserPlus, ShieldCheck, Eye, EyeOff } from "lucide-react";
+import { Hospital, Pencil, LogOut, UserPlus, ShieldCheck, Eye, EyeOff } from "lucide-react";
 import { api, Row } from "./client";
+import { PreferencesPanel, ThemeButton, useTheme } from "./preferences";
 
-export function Login({ refresh }: { refresh: () => Promise<void> }) {
+export function Login({ refresh, theme }: { refresh: () => Promise<void>; theme: ReturnType<typeof useTheme> }) {
   const [demo, setDemo] = useState(false),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
@@ -34,10 +35,11 @@ export function Login({ refresh }: { refresh: () => Promise<void> }) {
         <div className="logo">
           <b />
           SysEngine
+          <ThemeButton theme={theme} />
         </div>
         <div>
           <h2>Staff sign in</h2>
-          <p>City Hospital · Front desk</p>
+          <p>Hospital workspace · Front desk</p>
         </div>
         <label>
           Staff name
@@ -262,7 +264,37 @@ export function Staff({ staff, user, refresh, reviewAccess, draft }: Row) {
   );
 }
 
-export function Account({ user, demo, audit }: Row) {
+function HospitalProfile({hospital, admin, review, saving}: Row) {
+  const [editing, edit] = useState(false);
+  const [error, setError] = useState("");
+  return <div className="box hospital-profile pad" data-human="">
+    <div className="row">
+      <h3><Hospital />Hospital profile</h3>
+      {admin && !editing && <button className="link" onClick={()=>edit(true)}><Pencil />Edit hospital</button>}
+    </div>
+    {editing ? <form className="staff-fields" onSubmit={async (event)=>{
+      event.preventDefault();
+      setError("");
+      try {
+        await review("Hospital", {...Object.fromEntries(new FormData(event.currentTarget)),version:hospital.version});
+      } catch(e) {
+        setError(e instanceof Error ? e.message : "Could not review hospital details.");
+      }
+    }}>
+      <label>Hospital name<input required maxLength={100} name="name" defaultValue={hospital.name}/></label>
+      <label>Address (optional)<input maxLength={200} name="address" defaultValue={hospital.address}/></label>
+      <label>Phone (optional)<input type="tel" maxLength={20} name="phone" defaultValue={hospital.phone} placeholder="+91"/></label>
+      <div className="row">
+        <button type="button" disabled={saving} onClick={()=>{edit(false);setError("");}}>Cancel</button>
+        <button className="primary" disabled={saving}>Review changes</button>
+      </div>
+      {error && <div role="alert">{error}</div>}
+    </form> : <p>{[hospital.name,hospital.address,hospital.phone].filter(Boolean).join(" · ")}</p>}
+    <small>These details appear on printed appointment and OPD slips.</small>
+  </div>;
+}
+
+export function Account({ user, demo, audit, theme, settings, hospital, review, saving }: Row) {
   const [error, setError] = useState(""),
     [text, setText] = useState(""),
     [busy, setBusy] = useState(false);
@@ -279,7 +311,9 @@ export function Account({ user, demo, audit }: Row) {
   }
   return (
     <>
-      <div className="pad">
+      <PreferencesPanel theme={theme} settings={settings} />
+      {hospital && <HospitalProfile key={hospital.version} hospital={hospital} admin={user.role==="Admin"} review={review} saving={saving} />}
+      <div className="box pad account-details">
         <div className="row">
           <h3>
             {user.name} · {user.role}
@@ -290,7 +324,7 @@ export function Account({ user, demo, audit }: Row) {
           </button>
         </div>
         <p>
-          City Hospital · Asia/Kolkata · {demo ? "Demo" : "Private"} workspace
+          Asia/Kolkata · {demo ? "Demo" : "Private"} workspace
         </p>
         <details>
           <summary>Change password</summary>
@@ -344,7 +378,7 @@ export function Account({ user, demo, audit }: Row) {
         {error && <p role="alert">{error}</p>}
       </div>
       {user.role === "Admin" && (
-        <>
+        <div className="box">
           <div className="tools row">
             <h3>
               <ShieldCheck /> Recent activity
@@ -395,7 +429,7 @@ export function Account({ user, demo, audit }: Row) {
               </tbody>
             </table>
           </div>
-        </>
+        </div>
       )}
     </>
   );

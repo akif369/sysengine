@@ -8,6 +8,7 @@ import {
 } from "./app/workflow.mjs";
 import {
   claude,
+  claudeCLI,
   lightning,
   nvidiaModels,
   modelInfo,
@@ -16,16 +17,50 @@ import {
 
 const localOnly = process.env.CRM_LOCAL_ONLY === "true";
 const anthropicKey = !localOnly && process.env.ANTHROPIC_API_KEY?.trim();
+const cliKey = !localOnly && process.env.CLAUDE_CLI_KEY?.trim();
+const cliURL = cliKey && process.env.CLAUDE_CLI_URL?.trim();
+function connectorEndpoint(base) {
+  const url = new URL(base);
+  const local = ["localhost", "127.0.0.1", "[::1]", "host.docker.internal"];
+  if (
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    url.pathname !== "/" ||
+    !(
+      url.protocol === "https:" ||
+      (url.protocol === "http:" && local.includes(url.hostname))
+    )
+  )
+    throw Error("CLAUDE_CLI_URL must be an HTTPS origin or local HTTP origin.");
+  return url.origin + "/v1/messages";
+}
+const cliEndpoint = cliURL && connectorEndpoint(cliURL);
 const nvidiaKey = !localOnly && process.env.NVIDIA_API_KEY?.trim();
+const directClaude = {
+  url: "https://api.anthropic.com/v1/messages",
+  headers: { "x-api-key": anthropicKey, "anthropic-version": "2026-10-21" },
+  timeoutMs: 35000,
+};
+const connector = {
+  url: cliEndpoint,
+  headers: { "x-api-key": cliKey },
+  timeoutMs: 55000,
+};
+const nvidia = {
+  url: "https://integrate.api.nvidia.com/v1/chat/completions",
+  headers: { Authorization: "Bearer " + nvidiaKey },
+  timeoutMs: 20000,
+};
 export const models = [
   ...(anthropicKey ? [claude] : []),
+  ...(cliEndpoint ? [claudeCLI] : []),
   ...(nvidiaKey ? nvidiaModels : []),
 ];
 export const model = nvidiaKey
   ? z.enum(nvidiaModels).parse(process.env.NVIDIA_MODEL || lightning)
-  : anthropicKey
-    ? claude
-    : null;
+  : (models[0] ?? null);
 
 const forms = z.enum(["Patient", "Appointment", "Follow-up"]);
 const views = [
@@ -214,7 +249,7 @@ const summarize = `You are Cleo, the SysEngine front desk assistant. Respond to 
 
 // Claude enforces the response structure. Keep detailed format and length
 // constraints in the local Zod checks shared across both providers.
-function jsonFormat(schema) {
+export function jsonFormat(schema) {
   const { $schema, ...shape } = z.toJSONSchema(schema, {
     override({ jsonSchema }) {
       delete jsonSchema.pattern;
@@ -243,26 +278,23 @@ const decisionFormat = jsonFormat(
 );
 const replyFormat = jsonFormat(z.object({ reply: z.string() }));
 
-export async function generate(selected, system, messages, summary, signal) {
+export async function generate(selected, system, messages, format, signal) {
   // Only server-configured model IDs pass the request schema. Never retry
   // against another provider, even if its key is also configured.
-  const anthropic = selected === claude;
+  const cli = selected === claudeCLI;
+  const anthropic = selected === claude || cli;
   const provider = modelInfo[selected].provider;
-  const url = anthropic
-    ? "https://api.anthropic.com/v1/messages"
-    : "https://integrate.api.nvidia.com/v1/chat/completions";
-  const headers = anthropic
-    ? { "x-api-key": anthropicKey, "anthropic-version": "2026-10-21" }
-    : { Authorization: "Bearer " + nvidiaKey };
+  const { url, headers, timeoutMs } = cli
+    ? connector
+    : anthropic
+      ? directClaude
+      : nvidia;
   const body = anthropic
     ? {
         system,
         messages,
         max_tokens: 2048,
-        output_config: {
-          effort: "low",
-          format: summary ? replyFormat : decisionFormat,
-        },
+        output_config: { effort: "low", format },
       }
     : {
         temperature: 0,
@@ -271,7 +303,7 @@ export async function generate(selected, system, messages, summary, signal) {
         response_format: { type: "json_object" },
         messages: [{ role: "system", content: system }, ...messages],
       };
-  const timeout = AbortSignal.timeout(anthropic ? 35000 : 20000);
+  const timeout = AbortSignal.timeout(timeoutMs);
   const response = await fetch(url, {
     method: "POST",
     redirect: "error",
@@ -281,7 +313,13 @@ export async function generate(selected, system, messages, summary, signal) {
   }).catch(() => reject(provider + " is unavailable", 503));
   if (!response.ok) {
     console.warn(provider + " request failed", response.status);
-    if (anthropic && response.status === 400) {
+    if (cli && response.status === 402)
+      reject("Check the connector limit and Claude billing.", 402);
+    if (cli && response.status === 429)
+      reject("Claude CLI is busy or has reached its usage limit.", 429);
+    if (cli && response.status === 422)
+      reject("Claude declined this request", 422);
+    if (selected === claude && response.status === 400) {
       const failure = await response.json().catch(() => null);
       if (/credit balance is too low/i.test(failure?.error?.message))
         reject("Anthropic API credits are depleted", 402);
@@ -302,7 +340,7 @@ export async function generate(selected, system, messages, summary, signal) {
   return JSON.parse(choice.message.content);
 }
 
-export async function extract(body, user) {
+export async function extract(body, user, signal) {
   const {
     message,
     form,
@@ -365,7 +403,13 @@ export async function extract(body, user) {
     { role: "user", content: message },
   ];
   try {
-    const data = await generate(selected, system, messages, !!outcome);
+    const data = await generate(
+      selected,
+      system,
+      messages,
+      outcome ? replyFormat : decisionFormat,
+      signal,
+    );
     if (outcome)
       return z
         .object({ reply: z.string().trim().min(1).max(1200) })

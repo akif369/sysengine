@@ -1,15 +1,24 @@
-import { actionSchema } from "./app/agent/schema.mjs";
+import { actionSchema, flatActionSchema } from "./app/agent/schema.mjs";
 import { z } from "zod";
-import { generate, models } from "./extract.mjs";
-import { nvidiaModels, secretPattern, socialReply } from "./app/models.mjs";
+import { generate, jsonFormat, models } from "./extract.mjs";
+import {
+  agentModels,
+  modelInfo,
+  secretPattern,
+  socialReply,
+} from "./app/models.mjs";
 import { reject } from "./common.mjs";
 import { tomorrowWord } from "./app/workflow.mjs";
-import { patientDetails, registrationSource } from "./app/patient-details.mjs";
+import {
+  patientDetails,
+  patientName,
+  registrationSource,
+} from "./app/patient-details.mjs";
 
 const id = z.number().int().positive();
 const message = z.string().trim().min(1).max(1200);
 const request = z.strictObject({
-  model: z.enum(nvidiaModels),
+  model: z.enum(agentModels),
   message: message.max(800),
   taskMessages: z.array(message.max(800)).max(6).optional(),
   registered: z.number().int().min(0).max(40).default(0),
@@ -17,6 +26,7 @@ const request = z.strictObject({
     .array(z.strictObject({ question: message, answer: message }))
     .max(6),
   steps: z.array(z.string().max(2000)).max(16),
+  plan: z.array(z.string().max(120)).min(1).max(6).optional(),
   patientSearches: z
     .array(
       z.strictObject({
@@ -80,10 +90,22 @@ Tools (exact JSON shapes):
 {"action":"done","message":"answer"} finish or reply conversationally.
 Handle multi-part requests in order. Work only on the FIRST unfinished task. Example: if asked to register a NEW person and book, start registration on Patients using Add patient. Booking comes AFTER the patient saved receipt. Do not look up new patients unless the user asks. If a user answers a question, apply their answer to the task in progress.
 Use navigation buttons to change pages. On mobile open Navigation first. For requests to show, open, type or fill, actually use the controls. Stop when the requested state is reached. Don't repeat completed actions. For a requested write, fill the form and click Review details once ready. A human handles each review, then you get a receipt. Never claim saved without a receipt. Continue remaining tasks after a receipt. Never perform unrequested changes, discard a draft without permission, or touch human/disabled controls except to point. No credentials, sign-out, approval words or final submission. Never ask for secrets in chat.
-Never invent patient data or pick ambiguous matches. Ask for missing required details together. Patient phone is 7–15 digits. If possible matches appear, clarify identity before proceeding, unless already resolved. Never substitute another date/time without asking. Appointments start every half hour 09:00–16:30 IST. Choose patient, doctor and correct date before time. Use available choices. For large lists use lookup to identify the patient. When you see a form, focus on empty required fields. If details are missing, ask immediately. Only use filters if the user wants to filter the list. Keep replies short and in the user's language.`;
+The NEWEST user message has priority: if it corrects or changes a value (for example "change name to X"), make that change first, then continue. Never invent patient data or pick ambiguous matches. Never type a name, phone or date the user did not give; ask instead. Ask for missing required details together. Patient phone is 7–15 digits. If possible matches appear, clarify identity before proceeding, unless already resolved. Never substitute another date/time without asking. Appointments start every half hour 09:00–16:30 IST. Choose patient, doctor and correct date before time. Use available choices. For large lists use lookup to identify the patient. When you see a form, focus on empty required fields. If details are missing, ask immediately. Only use filters if the user wants to filter the list. Keep replies short and in the user's language.`;
 
+const actionFormat = jsonFormat(flatActionSchema);
 const limits = new Map();
 const searchKey = (text) => text.trim().replace(/\s+/g, " ").toLowerCase();
+const planSchema = z
+  .array(z.string().trim().min(2).max(80))
+  .min(1)
+  .max(6)
+  .catch(undefined);
+const planning =
+  '\nThis is the first step. Think through the whole request before acting. Add "plan":["short step", ...] to the SAME JSON object: 2-6 imperative steps of at most 8 words each covering the user\'s entire request in order, ending with the review or answer. Then give the first action for step 1. Example: {"plan":["Open Patients","Search for Maya Rao","Open her booking form","Fill doctor, date and time","Request review"],"action":"click","target":3}. Omit plan for greetings and small talk.';
+const following = (plan) =>
+  "\nYour plan: " +
+  JSON.stringify(plan) +
+  '. Follow it and add "step":N (1-based plan step this action advances) to the SAME JSON object. Adapt if the screen shows the plan no longer fits.';
 
 function searchGuidance(searches, screen, role) {
   if (!searches.length) return "";
@@ -169,6 +191,31 @@ const patientFields = new Map([
   ["Phone number", "phone"],
   ["Date of birth", "dob"],
 ]);
+const detailFields = new Map([["Full name", "name"], ...patientFields]);
+const digits = (text) => String(text).replace(/\D/g, "");
+function sameValue(key, a, b) {
+  return key === "phone"
+    ? digits(a) === digits(b)
+    : searchKey(String(a)) === searchKey(String(b));
+}
+// Filled form fields that disagree with what the user said.
+function corrections(screen, details) {
+  return screen.controls.filter((c) => {
+    const key = detailFields.get(c.label);
+    return (
+      key &&
+      details[key] &&
+      c.value &&
+      ["text", "date"].includes(c.kind) &&
+      !sameValue(key, details[key], c.value)
+    );
+  });
+}
+const fixField = (c, details) => ({
+  action: "type",
+  target: c.id,
+  value: details[detailFields.get(c.label)],
+});
 function missingContact(details) {
   return [...patientFields]
     .filter(([, key]) => !details[key])
@@ -288,6 +335,14 @@ function checkAction(action, screen, userText, details) {
       c.label === "Full name" && details.name
         ? "name"
         : patientFields.get(c.label);
+    if (
+      c.label === "Full name" &&
+      !details.name &&
+      action.value &&
+      !userText.some((t) => searchKey(t).includes(searchKey(action.value)))
+    )
+      // The model chose a name the user never gave.
+      return { action: "ask", message: "What is the patient's full name?" };
     if (key) {
       if (!details[key]) return askForFields(screen, details, c.label);
       // The model chooses the control. The user supplies the exact value.
@@ -308,9 +363,12 @@ export async function agent(body, user, signal) {
     patientSearches,
     screen,
     registered,
+    plan,
     taskMessages = [message],
   } = request.parse(body);
-  if (!models.includes(model)) reject("NVIDIA is not configured.", 503);
+  const fresh = !plan && !steps.length;
+  const { provider } = modelInfo[model];
+  if (!models.includes(model)) reject(provider + " is not configured.", 503);
   if (
     [message, ...taskMessages, ...history.map((h) => h.question)].some((text) =>
       secretPattern.test(text),
@@ -358,6 +416,22 @@ export async function agent(body, user, signal) {
           "The open form is for a different person. Please check it before continuing.",
       };
   }
+  if (!person) {
+    const name = patientName(taskMessages);
+    if (name) details.name = name;
+  }
+  // An explicit correction in the newest message is applied before anything
+  // else, so a follow-up question never swallows it.
+  const latest = patientDetails([message], date.slice(0, 10));
+  const latestName = !person && patientName([message]);
+  if (latestName) latest.name = latestName;
+  // A new register request over someone else's draft is not a correction.
+  const correcting = !/\b(?:register|add|create|onboard|book|schedule)\b/i.test(
+    message,
+  );
+  const corrected = correcting && corrections(screen, latest)[0];
+  if (corrected && user.role !== "Doctor") return fixField(corrected, latest);
+  const mismatch = corrections(screen, details)[0];
   const tomorrow = new Date(Date.parse(date) + 86400000)
     .toISOString()
     .slice(0, 10);
@@ -395,23 +469,33 @@ export async function agent(body, user, signal) {
   const missing = screen.controls.filter((c) => c.required && !c.value);
   const ready = review && !missing.length;
   const next = missing[0];
-  const hint = wrongDay
-    ? "\nDate does not match the requested day. The Date field must be " +
-      expectedDay +
-      " before selecting a time."
-    : ready
-      ? "\nAll required fields have values. Do not repeat an existing value. If the form is correct for the requested change, the tool to request human review is " +
-        JSON.stringify({ action: "click", target: review.id }) +
-        "."
-      : next && review
-        ? "\nFirst empty required field: " +
-          next.label +
-          " (target " +
-          next.id +
-          "). For a write, " +
-          (next.kind === "select" ? "select an option" : "type a value") +
-          " from the user's instructions, or ask if missing."
-        : "";
+  const hint = mismatch
+    ? "\nThe form shows " +
+      mismatch.label +
+      " " +
+      JSON.stringify(mismatch.value) +
+      " but the user gave " +
+      JSON.stringify(details[detailFields.get(mismatch.label)]) +
+      ". If this form is for the same person, correct it first: " +
+      JSON.stringify(fixField(mismatch, details)) +
+      ". If it is someone else's unsaved draft, ask before overwriting it."
+    : wrongDay
+      ? "\nDate does not match the requested day. The Date field must be " +
+        expectedDay +
+        " before selecting a time."
+      : ready
+        ? "\nAll required fields have values. Do not repeat an existing value. If the form is correct for the requested change, the tool to request human review is " +
+          JSON.stringify({ action: "click", target: review.id }) +
+          "."
+        : next && review
+          ? "\nFirst empty required field: " +
+            next.label +
+            " (target " +
+            next.id +
+            "). For a write, " +
+            (next.kind === "select" ? "select an option" : "type a value") +
+            " from the user's instructions, or ask if missing."
+          : "";
   const conditional = taskMessages.some(
     (t) =>
       /\b(?:patient|record|book|appointment)\b/i.test(t) &&
@@ -464,15 +548,39 @@ export async function agent(body, user, signal) {
           goal: "Continue the user's task using the current screen. Do not repeat. Ask if information is missing.",
         }) +
         guidance +
-        hint,
+        hint +
+        (plan ? following(plan) : fresh ? planning : ""),
     },
   ];
+  let proposedPlan, proposedStep;
+  // Planning fields ride along with the action; keep the action strict.
+  const withPlan = (action) => {
+    if (action.action === "done" && !plan) return action;
+    return {
+      ...action,
+      ...(!plan && proposedPlan ? { plan: proposedPlan } : {}),
+      ...(plan && proposedStep ? { step: proposedStep } : {}),
+    };
+  };
   let repeatedSearch;
   let repeatedQuestion = false;
   for (let attempt = 0; attempt < 2; attempt++) {
     signal?.throwIfAborted();
     try {
-      const proposed = await generate(model, system, messages, false, signal);
+      const generated = await generate(
+        model,
+        system,
+        messages,
+        actionFormat,
+        signal,
+      );
+      const { plan: draftPlan, step: draftStep, ...proposed } = generated ?? {};
+      proposedPlan ??= fresh ? planSchema.parse(draftPlan) : undefined;
+      const stepNumber = Number(draftStep);
+      proposedStep =
+        plan && Number.isInteger(stepNumber) && stepNumber >= 1
+          ? Math.min(stepNumber, plan.length)
+          : undefined;
       if (
         typeof proposed?.target === "string" &&
         /^[1-9]\d{0,2}$/.test(proposed.target)
@@ -512,7 +620,9 @@ export async function agent(body, user, signal) {
         ) {
           if (missingContact(details).length) {
             if (registrationPending)
-              return clarifySearch(patientSearches.at(-1), user.role, details);
+              return withPlan(
+                clarifySearch(patientSearches.at(-1), user.role, details),
+              );
             if (
               screen.controls.some(
                 (c) => c.label === "Date of birth" && c.required,
@@ -523,7 +633,7 @@ export async function agent(body, user, signal) {
                 details,
                 missingContact(details).join(" and "),
               );
-            return result.data;
+            return withPlan(result.data);
           }
           repeatedQuestion = true;
           messages.push(
@@ -587,7 +697,7 @@ export async function agent(body, user, signal) {
             [slot.id, review?.id].includes(checked.target)
           )
         )
-          return checked;
+          return withPlan(checked);
         messages.push({
           role: "assistant",
           content: JSON.stringify(result.data),
@@ -596,7 +706,7 @@ export async function agent(body, user, signal) {
     } catch (e) {
       if (e.publicStatus && e.publicStatus !== 502) throw e;
       if (!(e instanceof SyntaxError) && !e.publicStatus)
-        reject("NVIDIA is unavailable.", 503);
+        reject(provider + " is unavailable.", 503);
     }
     messages.push({
       role: "user",
@@ -625,7 +735,7 @@ export async function agent(body, user, signal) {
   )
     return askForFields(screen, details);
   reject(
-    "NVIDIA returned an invalid action. Please rephrase your request.",
+    provider + " returned an invalid action. Please rephrase your request.",
     502,
   );
 }

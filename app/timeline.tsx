@@ -8,9 +8,9 @@ import {
 } from "lucide-react";
 import { Row } from "./client";
 import { statuses } from "./workflow.mjs";
-const date = (day: string) =>
-  new Date(day + "T12:00").toLocaleDateString("en-IN", { dateStyle: "medium" });
-export function Timeline({ patient, db, open, back, readOnly }: Row) {
+import { displayDate, displayTime } from "./preferences";
+export function Timeline({ patient, db, open, back, readOnly, prefs }: Row) {
+  const date = (day: string) => displayDate(day, prefs);
   const visits = db.appointments.filter((a: Row) => a.patient === patient.id);
   const tasks = db.tasks.filter((t: Row) => t.patient === patient.id);
   const events: Row[] = [
@@ -90,7 +90,7 @@ export function Timeline({ patient, db, open, back, readOnly }: Row) {
                     db.doctors.find((d: Row) => d.id === e.doctor)?.name
                   : e.title}
                 <small>
-                  {date(e.day)} · {visit ? e.slot + " IST" : e.owner}
+                  {date(e.day)} · {visit ? displayTime(e.slot, prefs) + " IST" : e.owner}
                 </small>
               </div>
               <em

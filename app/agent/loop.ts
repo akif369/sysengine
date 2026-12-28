@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { api, ApiError, type Row } from "../client";
 import { scheduleFor } from "../schedule";
 import { modelInfo } from "../models.mjs";
-import { registrationSource } from "../patient-details.mjs";
+import { phoneKey, registrationSource } from "../patient-details.mjs";
 import { recentExchanges, type Exchange } from "../model-turn";
 import type { Turn } from "../conversation";
+import type { StepStatus } from "../engine";
 import type { Mark } from "../workspace-cursor";
 import { observe, type Snapshot } from "./observe";
 import { act, pause, type Action } from "./act";
@@ -12,10 +13,11 @@ import { act, pause, type Action } from "./act";
 function searchPatients(query: string, db: Row, exactPhone = false) {
   const normalize = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
   const term = normalize(query);
+  const phone = phoneKey(term);
   const matches = db.patients.filter(
     (p: Row) =>
       normalize(p.name).includes(term) ||
-      (exactPhone ? p.phone === term : p.phone.includes(term)) ||
+      (phone && (exactPhone ? phoneKey(p.phone) === phone : phoneKey(p.phone).includes(phone))) ||
       "#" + p.id === term,
   );
   return {
@@ -69,6 +71,8 @@ function lookupAvailability(
   );
 }
 
+export type PlanItem = { label: string; status: StepStatus };
+
 type Events = {
   update: (change: Partial<Turn>) => void;
   state: () => { saving: boolean; review: boolean; db: Row };
@@ -83,6 +87,7 @@ export function useScreenAgent({ update, state, showChat, reduce }: Events) {
     answers: string[];
     queries: string[];
     registered: number;
+    plan?: PlanItem[];
   }>(undefined);
   const controller = useRef<AbortController>(null);
   const edited = useRef<WeakSet<EventTarget>>(null);
@@ -182,6 +187,41 @@ export function useScreenAgent({ update, state, showChat, reduce }: Events) {
       queries: [],
     };
     let registered = continuation.current?.registered ?? 0;
+    // Cleo plans the whole request first, then ticks steps off as it acts.
+    let plan = continuation.current?.plan?.map((s) =>
+      s.status === "waiting" ? { ...s, status: "running" as const } : s,
+    );
+    const advance = (to: number) => {
+      plan = plan?.map((s, i) => ({
+        ...s,
+        status:
+          i < to
+            ? "done"
+            : i === to
+              ? "running"
+              : s.status === "done"
+                ? "done"
+                : "pending",
+      }));
+    };
+    const settle = (status: StepStatus) => {
+      plan = plan?.map((s) =>
+        s.status === "running" || (status === "done" && s.status === "pending")
+          ? { ...s, status }
+          : s,
+      );
+    };
+    const now = () => {
+      const i = plan?.findIndex((s) => s.status === "running") ?? -1;
+      return i < 0
+        ? ""
+        : "Step " + (i + 1) + " of " + plan.length + " · " + plan[i].label;
+    };
+    let lastElement: HTMLElement | undefined;
+    const mark = (value?: Mark) => {
+      if (value) lastElement = value.element;
+      setMark(value);
+    };
     const taskMessages = [...answers, message];
     const multiple = !!registrationSource(taskMessages[0]);
     if (taskMessages.length > 6) taskMessages.splice(multiple ? 1 : 0, 1);
@@ -192,8 +232,8 @@ export function useScreenAgent({ update, state, showChat, reduce }: Events) {
     let searches = queries.map((query) => searchPatients(query, state().db));
     const activity: string[] = [];
     const report = (progress: string) => {
-      setProgress(progress);
-      update({ progress, activity: [...activity] });
+      setProgress(now() || progress);
+      update({ progress: now() || progress, activity: [...activity], plan });
     };
     function record(result: string, summary = result) {
       steps.push(result.slice(0, 2000));
@@ -202,6 +242,7 @@ export function useScreenAgent({ update, state, showChat, reduce }: Events) {
     }
     function finish(reply: string, tool?: string) {
       update({
+        plan,
         reply,
         tool,
         provider: selection ? undefined : modelInfo[model].label,
@@ -227,19 +268,16 @@ export function useScreenAgent({ update, state, showChat, reduce }: Events) {
         // before asking for the next action even if the dialog already closed.
         if (state().review || receipt.current) {
           report("Waiting for your confirmation");
-          const target = document.querySelector<HTMLElement>(
-            "#approval-phrase, #field-review:not(:disabled)",
-          );
-          if (target) {
-            target.scrollIntoView({ block: "nearest" });
-            setMark({ element: target });
-          }
+          // The review dialog owns the spotlight until the person responds.
+          mark(undefined);
+          lastElement = undefined;
           const deadline = Date.now() + 300000;
           while (state().review && !receipt.current && Date.now() < deadline)
             await pause(100, signal);
-          setMark(undefined);
           if (!receipt.current) {
+            settle("failed");
             update({
+              plan,
               reply: state().review
                 ? "The review timed out. Please check the form."
                 : "Review closed. I’ve stopped here.",
@@ -272,8 +310,14 @@ export function useScreenAgent({ update, state, showChat, reduce }: Events) {
           source = state().db.patients;
           searches = queries.map((query) => searchPatients(query, state().db));
         }
-        report("Choosing the next action…");
-        const a: Action = selection
+        if (lastElement?.isConnected)
+          setMark({ element: lastElement, thinking: true });
+        report(
+          plan || selection || activity.length
+            ? "Choosing the next action…"
+            : "Planning the steps…",
+        );
+        const proposed: Action & { plan?: string[]; step?: number } = selection
           ? patientSelection(selection, snapshot, state().db)
           : await api(
               "agent",
@@ -285,11 +329,21 @@ export function useScreenAgent({ update, state, showChat, reduce }: Events) {
                 taskMessages,
                 patientSearches: searches,
                 steps: steps.slice(-16),
+                ...(plan ? { plan: plan.map((s) => s.label) } : {}),
                 screen: snapshot.screen,
               },
               signal,
             );
         signal.throwIfAborted();
+        // Planning fields ride along with the action; strip them before acting.
+        const { plan: planned, step, ...rest } = proposed;
+        const a = rest as Action;
+        if (!plan && planned?.length) {
+          plan = planned.map((label) => ({ label, status: "pending" }));
+          advance(0);
+          activity.push("Planned " + plan.length + " steps");
+          report("Starting the plan…");
+        } else if (step) advance(step - 1);
         const proposal = JSON.stringify(a);
         consecutive = proposal === previous ? consecutive + 1 : 1;
         previous = proposal;
@@ -302,7 +356,9 @@ export function useScreenAgent({ update, state, showChat, reduce }: Events) {
         const attemptsHere = (attempts.get(fingerprint) ?? 0) + 1;
         attempts.set(fingerprint, attemptsHere);
         if (consecutive >= 3 || attemptsHere >= 3) {
+          settle("failed");
           update({
+            plan,
             reply:
               "I stopped because I kept trying the same action. Please check the workspace.",
           });
@@ -310,12 +366,14 @@ export function useScreenAgent({ update, state, showChat, reduce }: Events) {
           return;
         }
         if (a.action === "ask" || a.action === "done") {
+          settle(a.action === "ask" ? "waiting" : "done");
           if (a.action === "ask") {
             continuation.current = {
               steps: steps.slice(-12),
               answers: taskMessages,
               queries,
               registered,
+              plan,
             };
           }
           finish(
@@ -369,7 +427,7 @@ export function useScreenAgent({ update, state, showChat, reduce }: Events) {
         const result = await act(a, snapshot, {
           signal,
           reduce,
-          mark: setMark,
+          mark,
           focus: (el) => {
             agentFocus = el;
           },
@@ -389,6 +447,7 @@ export function useScreenAgent({ update, state, showChat, reduce }: Events) {
           return;
         }
         if (a.action === "point" && result.startsWith("Pointed")) {
+          settle("waiting");
           finish(a.message, "Your turn");
           if (innerWidth > 1050) showChat(true);
           await pause(2400, signal);
@@ -396,14 +455,19 @@ export function useScreenAgent({ update, state, showChat, reduce }: Events) {
           return;
         }
       }
+      settle("failed");
       update({
+        plan,
         reply:
           "I reached the 40-step limit and stopped. Please check the workspace.",
       });
       showChat(true);
     } catch (error) {
+      // A stopped task may already share the screen with a newer turn.
       if (signal.aborted) return;
+      settle("failed");
       update({
+        plan,
         providerError:
           error instanceof ApiError
             ? error.message

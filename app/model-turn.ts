@@ -1,10 +1,16 @@
 import type { Interaction } from "./interaction";
 import type { Row } from "./client";
 import { api, ApiError } from "./client";
-import { modelInfo } from "./models.mjs";
+import { claudeCLI, modelInfo } from "./models.mjs";
 
 export function inferenceError(error: unknown, model: string) {
   if (error instanceof ApiError) {
+    if (model === claudeCLI && error.status === 402)
+      return "Claude CLI is out of credits. Check the app limit and Claude billing. No action taken.";
+    if (model === claudeCLI && error.status === 429)
+      return "Claude CLI is busy or has reached its usage limit. Try again later.";
+    if (model === claudeCLI && error.status === 503)
+      return "Claude CLI is unavailable. Check the connector and its Claude sign-in.";
     if (error.status === 402)
       return "Claude needs more Anthropic API credits. Ask your administrator to add credits, then retry. No action taken.";
     if (error.status === 422)

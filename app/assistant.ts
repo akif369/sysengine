@@ -320,7 +320,7 @@ export function decide(
             (admin
               ? " I can also review staff access and remove unlinked patients."
               : "") +
-            " You review every change. Sensitive actions need a typed confirmation.",
+            " Review each change, then press the action button or type “confirm” in chat. Deletions require typing DELETE in the dialog.",
     );
   if (intent === "Secret")
     return answer(

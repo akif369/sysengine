@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import type { actionSchema } from "./schema.mjs";
-import type { Mark } from "../workspace-cursor";
+import { keystroke, travel, type Mark } from "../workspace-cursor";
 import type { Snapshot } from "./observe";
 
 export type Action = z.output<typeof actionSchema>;
@@ -87,8 +87,9 @@ export async function act(
     inline: "nearest",
     behavior: "instant",
   });
+  const glide = travel(el);
   mark({ element: el });
-  await pause(reduce ? 0 : 460, signal);
+  await pause(reduce ? 0 : glide, signal);
   checkEdit();
   if (!snapshot.resolve(a.target)) return stale;
   if (a.action === "point") return "Pointed to " + label;
@@ -146,7 +147,10 @@ export async function act(
           return stale;
         typed += letter;
         input(el, typed);
-        await pause(Math.min(75, 1800 / letters.length), signal);
+        await pause(
+          keystroke(Math.min(75, 1800 / letters.length), letter),
+          signal,
+        );
         checkEdit();
         if (el.value !== typed) return stale;
       }

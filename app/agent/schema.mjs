@@ -41,3 +41,18 @@ export const actionSchema = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("ask"), message }),
   z.strictObject({ action: z.literal("done"), message }),
 ]);
+// Claude's structured output takes a single object, not a union. Offer every
+// tool's fields here. actionSchema still checks each action on its own.
+export const flatActionSchema = z
+  .object({
+    ...Object.assign({}, ...actionSchema.options.map((tool) => tool.shape)),
+    value: z.string(),
+    plan: z.array(z.string()),
+    step: z.int(),
+  })
+  .partial()
+  .extend({
+    action: z.enum(
+      actionSchema.options.map((tool) => tool.shape.action.value),
+    ),
+  });

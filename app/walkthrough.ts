@@ -116,13 +116,13 @@ const topics: Topic[] = [
     tips: [
       [
         "Queue",
-        "The queue shows today’s visits. Check in moves a scheduled patient to Waiting. Start visit moves them into consultation.",
+        "Check in assigns today’s OPD token. Use the printer for a slip, then Start visit when the consultation begins.",
         "The queue tracks today’s visits from Scheduled through Waiting and In consultation to Completed.",
       ],
       [
         "QueueSearch",
-        "Search within the current tab. Choose All if the patient isn’t listed. Complete a consultation only after the visit ends.",
-        "Search within the current tab. Choose All to see every status on your schedule.",
+        "Find a patient or token in the current tab. Use Token display to show the department queue without patient names.",
+        "Find a patient or token in the current tab. Token display shows your consultations and waiting tokens.",
       ],
     ],
   },
@@ -172,7 +172,7 @@ const topics: Topic[] = [
       ],
       [
         "Settings",
-        "Open your profile to check your role, change your password or sign out. Administrators can also filter recent activity in Settings.",
+          "Open Settings to choose a theme, slip language and wait alert, change your password or sign out. Administrators can also edit the hospital profile and check recent activity.",
       ],
       [
         "Assistant",

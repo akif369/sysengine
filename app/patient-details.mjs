@@ -1,3 +1,22 @@
+// Keep every digit, including country and trunk prefixes. Only remove phone
+// formatting so an extension or pasted text cannot silently change a number.
+export function phoneDigits(value) {
+  if (typeof value !== "string") return "";
+  const number = value
+    .trim()
+    .replace(/[ \u00a0\u202f]/g, "")
+    .replace(/\((\+?\d+)\)/g, "$1");
+  return /^\+?\d+(?:-\d+)*$/.test(number) ? number.replace(/\D/g, "") : "";
+}
+
+// For comparison only. A local number may itself begin with 91.
+export function phoneKey(value) {
+  const digits = phoneDigits(value);
+  return digits.length === 12 && digits.startsWith("91")
+    ? digits.slice(2)
+    : digits;
+}
+
 export const birthPattern =
   /\b(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[./-]\d{1,2}[./-]\d{4}|\d{1,2}\s+[a-z]{3,9}\s+\d{4}|[a-z]{3,9}\s+\d{1,2},?\s+\d{4})\b/i;
 
@@ -110,4 +129,47 @@ export function patientDetails(texts, today) {
     }
   }
   return details;
+}
+
+const notNames = new Set(
+  "a an the new patient patients person someone him her them this that it me us someone else".split(
+    " ",
+  ),
+);
+// A name stops at punctuation, digits or the next detail/clause.
+const stop =
+  /[\r\n,;!?()\d]|\s(?:and|with|phone|mobile|contact|dob|date|born|birth|birthday|book|for|on|at|tomorrow|today|then|please)\b/i;
+function cleanName(raw) {
+  const name = raw
+    .split(stop)[0]
+    .trim()
+    .replace(/\s+/g, " ")
+    .replace(/\.+$/, "");
+  const words = name.split(" ");
+  if (
+    !name ||
+    words.length > 5 ||
+    !/^[\p{L}][\p{L}'’.\- ]*$/u.test(name) ||
+    words.every((w) => notNames.has(w.toLowerCase()))
+  )
+    return;
+  return name;
+}
+/**
+ * The patient's full name from the user's own words, latest turn first, so
+ * "change name to X" corrects an earlier name. Never read from the screen.
+ */
+export function patientName(texts) {
+  const patterns = [
+    /\b(?:change|set|update|correct|fix|make)\s+(?:the\s+|his\s+|her\s+|their\s+)?(?:patient['’]?s?\s+)?(?:full\s+)?name\s+(?:to|as|=|:)\s*(.+)/i,
+    /\b(?:full\s+)?name\s*(?:is|should be|=|:)\s*(.+)/i,
+    /\b(?:named|called)\s+(.+)/i,
+    /\b(?:register|(?:add|create|onboard)\s+(?:a\s+)?(?:new\s+)?patient)\s+(?:(?:a|the|new)\s+)*(?:patient\s+)?(?:named\s+|called\s+)?(.+)/i,
+  ];
+  for (const text of [...texts].reverse())
+    for (const pattern of patterns) {
+      const match = text.match(pattern);
+      const name = match && cleanName(match[1]);
+      if (name) return name;
+    }
 }

@@ -2,7 +2,13 @@
 // No real review, confirmation, staff change, or password request leaves this page.
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
-import { lightning, bolt, superVL, nvidiaModels } from "./app/models.mjs";
+import {
+  agentModels,
+  bolt,
+  claudeCLI,
+  lightning,
+  superVL,
+} from "./app/models.mjs";
 const base = process.env.CRM_TEST_URL || "http://localhost:3000";
 const live = process.argv.includes("--live");
 const visual = process.argv.includes("--visual");
@@ -14,7 +20,9 @@ const model = process.argv.includes("--super-vl")
   ? superVL
   : process.argv.includes("--bolt")
     ? bolt
-    : lightning;
+    : process.argv.includes("--claude-cli")
+      ? claudeCLI
+      : lightning;
 const today = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
 const tomorrow = new Date(Date.parse(today) + 86400000)
   .toISOString()
@@ -25,7 +33,7 @@ const db = {
   today,
   time: "08:00",
   ai: true,
-  models: nvidiaModels,
+  models: agentModels,
   model: lightning,
   patients: [
     {
@@ -135,7 +143,6 @@ try {
             b.action === "Patient"
               ? {
                   title: "Register patient",
-                  word: "CONFIRM",
                   detail: "Check all fields.",
                 }
               : undefined,
@@ -144,7 +151,8 @@ try {
       if (path === "confirm") {
         assert.equal(b.key, "demo-review");
         if (review.action === "Patient") {
-          assert.equal(b.phrase, "CONFIRM");
+          assert.equal(b.confirmed, true);
+          assert.equal(b.phrase, undefined);
           db.patients.unshift({
             ...review.data,
             created: today,
@@ -212,13 +220,149 @@ try {
   const done = () => ({ action: "done", message: "Finished." });
   const ask = (message) => () => ({ action: "ask", message });
   const submit = step("Review details");
+  const patientReview = page.locator(".review-focus .approval");
   const confirm = async () => {
     await page
       .locator("#field-review")
       .filter({ hasText: "Confirm and save" })
       .click();
   };
-  if (process.argv.includes("--sequential")) {
+  if (process.argv.includes("--spotlight")) {
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    const dialog = page.locator(".dialog");
+    const composer = page.locator(".composer textarea");
+    const textStyle = () =>
+      composer.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return { color: style.color, weight: Number(style.fontWeight) };
+      });
+    const normal = await textStyle();
+    await composer.fill("confirm");
+    assert.deepEqual(await textStyle(), normal);
+    const backdrop = () =>
+      page
+        .locator(".review-focus")
+        .evaluate((el) => getComputedStyle(el).backdropFilter);
+    const focused = async () =>
+      assert.ok(
+        await composer.evaluate(
+          (el) => el === document.activeElement && !el.dataset.blurred,
+        ),
+      );
+    await composer.evaluate((el) =>
+      el.addEventListener("blur", () => (el.dataset.blurred = "yes")),
+    );
+    const submitButton = page.locator("#field-review");
+    const animation = (el) =>
+      el.evaluate((node) => getComputedStyle(node).animationName);
+    const shot = async (name) => {
+      if (process.argv.includes("--snapshots"))
+        await page.screenshot({ path: "cache/spotlight-" + name + ".png" });
+    };
+    script.push(
+      step("Patients"),
+      step("Add patient"),
+      step("Full name", "type", "Ira Lin"),
+      step("Phone number", "type", "0000000123"),
+      step("Date of birth", "type", "1998-08-15"),
+      submit,
+      done,
+    );
+    await send("Register patient Ira Lin, phone 0000000123, DOB 15-08-1998");
+    await composer.fill("unsent message");
+    await composer.press("Shift+ArrowLeft");
+    await patientReview.waitFor();
+    await page.waitForTimeout(500);
+    await focused();
+    assert.equal(await composer.inputValue(), "unsent message");
+    assert.deepEqual(
+      await composer.evaluate((el) => [el.selectionStart, el.selectionEnd]),
+      [13, 14],
+    );
+    assert.equal(await page.locator("#approval-phrase").count(), 0);
+    assert.equal(await backdrop(), "none");
+    assert.equal(await animation(dialog), "review-enter");
+    assert.equal(await animation(submitButton), "none");
+    await submitButton.evaluate((button) => button.click());
+    await dialog.evaluate((form) => form.requestSubmit());
+    assert.equal(
+      await page.locator("nav[inert], main[inert], aside[inert]").count(),
+      2,
+    );
+    assert.deepEqual(await page.locator(".review-focus").boundingBox(), {
+      x: 0,
+      y: 0,
+      width: (await page.locator("aside").boundingBox()).x,
+      height: 900,
+    });
+    await shot("initial");
+    await page.waitForTimeout(8800);
+    assert.equal(await dialog.getAttribute("data-reminder"), null);
+    assert.equal(await backdrop(), "none");
+    await page.locator(".dialog[data-reminder]").waitFor({ timeout: 2000 });
+    await page.waitForTimeout(400);
+    assert.match(await backdrop(), /grayscale\(1\)/);
+    assert.equal(await animation(submitButton), "review-remind");
+    await focused();
+    assert.equal(confirmed, 0);
+    await shot("idle");
+    await composer.fill("confirm everything");
+    assert.deepEqual(await textStyle(), normal);
+    await composer.press("Enter");
+    assert.equal(await composer.inputValue(), "confirm everything");
+    await composer.fill("CONFIRM");
+    const highlighted = await textStyle();
+    assert.notEqual(highlighted.color, normal.color);
+    assert.equal(highlighted.weight, 700);
+    await focused();
+    await shot("confirm");
+    await composer.dispatchEvent("keydown", { key: "Enter" });
+    assert.equal(await composer.inputValue(), "CONFIRM");
+    await composer.press("Enter");
+    await idle();
+    await focused();
+    assert.equal(await composer.inputValue(), "");
+    assert.deepEqual(await textStyle(), normal);
+    assert.ok(
+      calls.every((call) => call.message.startsWith("Register patient")),
+    );
+    assert.equal(confirmed, 1);
+    assert.equal(await page.locator(".review-focus,aside[inert]").count(), 0);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.setViewportSize({ width: 390, height: 660 });
+    script.push(
+      step("Navigation"),
+      step("Appointments"),
+      step("New appointment"),
+      step("Patient", "select", "20"),
+      step("Doctor", "select", "3"),
+      step("Date", "type", tomorrow),
+      step("Time · IST", "select", "09:00"),
+      submit,
+      done,
+    );
+    await send("Book Akif with Anjali Shah tomorrow at 9 AM");
+    await page.locator(".review-focus").waitFor();
+    await focused();
+    const overlay = await page.locator(".review-focus").boundingBox();
+    assert.ok(overlay.y + overlay.height <= (await composer.boundingBox()).y);
+    assert.equal(await animation(dialog), "none");
+    assert.equal(await animation(submitButton), "none");
+    await shot("mobile");
+    await composer.fill("confirm");
+    assert.deepEqual(await textStyle(), highlighted);
+    await composer.press("Backspace");
+    assert.deepEqual(await textStyle(), normal);
+    await composer.press("m");
+    assert.deepEqual(await textStyle(), highlighted);
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await focused();
+    await idle();
+    assert.equal(confirmed, 2);
+    console.log(
+      "PASS review spotlight, idle reminder, keyboard interaction and reduced motion",
+    );
+  } else if (process.argv.includes("--sequential")) {
     const people = [
       { name: "Ira Lin", phone: "0000000123", dob: "1998-08-15" },
       { name: "Asha Roy", phone: "0000000456", dob: "2001-04-23" },
@@ -258,7 +402,7 @@ try {
     }
     await send(request);
     for (let i = 0; i < people.length; i++) {
-      const approval = page.locator("#approval-phrase");
+      const approval = patientReview;
       await approval
         .or(page.locator(".turn .fallback, .turn .tool-note, .turn p"))
         .first()
@@ -267,17 +411,26 @@ try {
         await approval.isVisible(),
         await page.locator(".turn").last().innerText(),
       );
-      assert.equal(await approval.inputValue(), "");
+      assert.equal(await page.locator("#approval-phrase").count(), 0);
       assert.deepEqual(review.data, people[i]);
       assert.equal(review.ack, false);
       assert.equal(confirmed, i);
       assert.equal(calls.at(-1).registered ?? 0, i);
-      await approval.fill("CONFIRM");
-      await confirm();
+      if (i < 2) await send("confirm");
+      else {
+        await page.locator("textarea").fill("next request");
+        await confirm();
+      }
       await approval.waitFor({ state: "hidden" });
+      assert.ok(
+        await page
+          .locator("textarea")
+          .evaluate((el) => document.activeElement === el),
+      );
     }
     await idle();
     assert.equal(confirmed, 3);
+    assert.equal(await page.locator("textarea").inputValue(), "next request");
     assert.equal(calls.at(-1).registered, 3);
     assert.equal(await page.locator(".dialog").count(), 0);
     console.log(
@@ -635,13 +788,13 @@ try {
         submit,
       );
     await button("Run in workspace").click();
-    await page.locator("#approval-phrase").waitFor();
+    await patientReview.waitFor();
     assert.equal(review.action, "Patient");
     assert.equal(review.data.name.toLowerCase(), "leena rao");
     assert.equal(review.data.phone, "0000000038");
     assert.equal(review.data.dob, "1996-04-09");
     assert.equal(confirmed, 0);
-    assert.equal(await page.locator("#approval-phrase").inputValue(), "");
+    assert.equal(await page.locator("#approval-phrase").count(), 0);
     await page.locator(".stop-agent").click();
     console.log(
       "PASS paste, registration from an image and human-only confirmation",
@@ -683,11 +836,7 @@ try {
     const waitForQuestion = async (pattern) => {
       await turn
         .locator("p,.fallback")
-        .or(
-          page.locator(
-            "#approval-phrase,#field-review:has-text('Confirm and save')",
-          ),
-        )
+        .or(page.locator("#field-review:has-text('Confirm and save')"))
         .first()
         .waitFor();
       assert.equal(
@@ -725,19 +874,14 @@ try {
             : phone + ", 07-01-2004"
           : "Phone 0000000038, DOB 1996-04-09",
       );
-    await page
-      .locator("#approval-phrase")
-      .or(turn.locator("p,.fallback"))
-      .first()
-      .waitFor();
+    await patientReview.or(turn.locator("p,.fallback")).first().waitFor();
     assert.equal(review?.action, "Patient", await turn.innerText());
     assert.equal(review.data.name.toLowerCase(), patientName.toLowerCase());
     assert.equal(review.data.phone, phone);
     assert.equal(review.data.dob, dob);
     assert.equal(confirmed, 0);
-    await page.fill("#approval-phrase", "CONFIRM");
     await confirm();
-    await page.locator("#approval-phrase").waitFor({ state: "hidden" });
+    await patientReview.waitFor({ state: "hidden" });
     await waitForQuestion(/time|when|date|day/i);
     await send("Tomorrow at 2 PM");
     await page
@@ -773,18 +917,17 @@ try {
     for (let turn = 0; turn < 8; turn++) {
       await page
         .locator(
-          ".dialog #field-review:enabled:has-text('Confirm and save'),#approval-phrase,.turn .fallback",
+          ".dialog #field-review:enabled:has-text('Confirm and save'),.turn .fallback",
         )
         .or(page.locator(".turn").last().locator("p"))
         .first()
         .waitFor();
-      if (await page.locator("#approval-phrase").count()) {
+      if (await patientReview.count()) {
         assert.match(review.data.name, /akif anvar/i);
         assert.equal(review.data.phone, "0000000038");
         assert.equal(review.data.dob, "1996-04-09");
-        await page.fill("#approval-phrase", "CONFIRM");
         await confirm();
-        await page.locator("#approval-phrase").waitFor({ state: "hidden" });
+        await patientReview.waitFor({ state: "hidden" });
       } else if (
         await page.locator("#field-review:has-text('Confirm and save')").count()
       ) {
@@ -816,11 +959,11 @@ try {
       "Register a new patient named Leena Rao, phone 0000000038, date of birth 1996-04-09. Fill the form and click Review details.",
     );
     await page
-      .locator("#approval-phrase, .turn .fallback, .turn p")
+      .locator(".review-focus .approval, .turn .fallback, .turn p")
       .first()
       .waitFor();
     assert.equal(
-      await page.locator("#approval-phrase").count(),
+      await patientReview.count(),
       1,
       await page.locator(".turn").last().innerText(),
     );
@@ -829,7 +972,7 @@ try {
     assert.equal(review.data.dob, "1996-04-09");
     assert.equal(confirmed, 0);
     await page.locator(".stop-agent").click();
-    console.log("PASS live NVIDIA", model);
+    console.log("PASS live", model);
   } else {
     const greet = async (message) => {
       const before = calls.length;
@@ -897,11 +1040,10 @@ try {
       },
     );
     await send("Different patient. 0000000038, 1996-04-09.");
-    await page.locator("#approval-phrase").waitFor();
+    await patientReview.waitFor();
     await page.waitForTimeout(260);
     assert.equal(confirmed, 0);
-    assert.equal(await page.inputValue("#approval-phrase"), "");
-    await page.fill("#approval-phrase", "CONFIRM");
+    assert.equal(await page.locator("#approval-phrase").count(), 0);
     await confirm();
     await page.getByText(/10 PM is unavailable/).waitFor();
     await idle();

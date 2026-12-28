@@ -64,6 +64,7 @@ function assistedRequest(handler) {
 }
 app.post("/agent", { bodyLimit: 256 * 1024 }, assistedRequest(agent));
 app.post("/vision", { bodyLimit: 1536 * 1024 }, assistedRequest(analyzeImage));
+if (model) app.post("/parse", assistedRequest(extract));
 app.post("/:method", async (r, s) => {
   const b = r.body || {},
     m = r.params.method;
@@ -74,7 +75,6 @@ app.post("/:method", async (r, s) => {
   if (m === "password") return changePassword(user, b, s);
   if (m === "staff") return manageStaff(user, b);
   if (m === "data") return workspace(user);
-  if (m === "parse" && model) return extract(b, user);
   if (m === "review") return prepare(user, token, b);
   if (m === "discard") {
     await q`delete from reviews where token=${b.key} and session=${token}`;

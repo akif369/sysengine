@@ -2,6 +2,7 @@ import { z } from "zod";
 import { model, models } from "./extract.mjs";
 import { q, reject, logEvent, demo, nameSchema } from "./common.mjs";
 import { transitions, statuses } from "./app/workflow.mjs";
+import { phoneDigits, phoneKey } from "./app/patient-details.mjs";
 const id = z.coerce.number().int().positive().max(2147483647);
 const day = z.iso.date();
 const identity = { id: id.optional(), version: id.optional() };
@@ -9,7 +10,10 @@ const schemas = {
   Patient: z.object({
     ...identity,
     name: nameSchema,
-    phone: z.string().regex(/^\d{7,15}$/),
+    phone: z
+      .string()
+      .transform(phoneDigits)
+      .pipe(z.string().regex(/^\d{7,15}$/)),
     dob: day,
   }),
   Appointment: z.object({
@@ -32,12 +36,33 @@ const schemas = {
   DeletePatient: z.object({ id, version: id }),
   DeleteTask: z.object({ id, done: z.boolean() }),
   Access: z.object({ id, version: id, active: z.boolean() }),
+  Hospital: z.object({
+    name: nameSchema,
+    address: z.string().trim().max(200).default(""),
+    phone: z
+      .string()
+      .trim()
+      .max(20)
+      .refine(
+        (phone) =>
+          !phone ||
+          (/^\+?[0-9 -]+$/.test(phone) &&
+            /^\d{7,15}$/.test(phone.replace(/\D/g, ""))),
+      )
+      .default(""),
+    version: id,
+  }),
 };
 
 // Derive the challenge from the operation, never the client or the model.
 function approval(action, data) {
-  const check = (title, detail, word = "CONFIRM") => ({ title, detail, word });
+  const check = (title, detail, word) => ({ title, detail, word });
   switch (action) {
+    case "Hospital":
+      return check(
+        "Update hospital profile",
+        "These details will appear in the workspace and on printed OPD slips for all staff.",
+      );
     case "ViewPatient":
       return check(
         "Open confidential record",
@@ -97,7 +122,7 @@ function authorize(user, action) {
   if (user.role === "Doctor" && action !== "ViewPatient")
     reject("Doctor access is read only", 403);
   if (
-    ["Access", "DeletePatient", "ViewAudit"].includes(action) &&
+    ["Access", "DeletePatient", "ViewAudit", "Hospital"].includes(action) &&
     user.role !== "Admin"
   )
     reject("Administrator access required", 403);
@@ -124,12 +149,19 @@ export async function workspace(user) {
       ai: !!model,
       model,
       models: model ? models : [],
+      hospital: (
+        await db`select name,address,phone,version from hospital where id=1`
+      )[0],
       patients:
         await db`select id,name,phone,dob::text,created::text,version from patients p where deleted_at is null and (not ${restricted} or exists(select 1 from appointments a where a.patient=p.id and a.doctor=${doc} and a.status!='Cancelled')) order by id desc`,
       doctors:
         await db`select d.*,coalesce(s.active,true) as active from doctors d left join staff s on s.doctor_id=d.id order by d.id`,
       appointments:
-        await db`select id,patient,doctor,day::text,left(slot::text,5) slot,status,version,checked_in from appointments where not ${restricted} or (doctor=${doc} and status!='Cancelled') order by appointments.day,appointments.slot`,
+        await db`select id,patient,doctor,day::text,left(slot::text,5) slot,status,version,checked_in,opd_token,
+          case when status='Waiting' and checked_in is not null
+            then greatest(0,floor(extract(epoch from now()-checked_in)/60)::int)
+          end as wait_minutes
+        from appointments where not ${restricted} or (doctor=${doc} and status!='Cancelled') order by appointments.day,appointments.slot`,
       tasks: restricted
         ? []
         : await db`select id,patient,owner,title,day::text,done from tasks where deleted_at is null order by done,tasks.day`,
@@ -184,6 +216,16 @@ async function validate(db, user, action, data, ack) {
   const now = await clock(db);
   if (action === "ViewAudit")
     return { subject: "Recent activity · Up to 200 events" };
+  if (action === "Hospital") {
+    const [profile] =
+      await db`select id from hospital where id=1 and version=${data.version} for update`;
+    if (!profile)
+      reject(
+        "The hospital profile changed. Refresh and review the latest details.",
+        409,
+      );
+    return;
+  }
   if (action === "Access") {
     if (user.id === data.id) reject("You cannot change your own access");
     const [account] =
@@ -225,14 +267,17 @@ async function validate(db, user, action, data, ack) {
     }
     if (!ack) {
       // Serialize identical phone and identity checks through the subsequent insert.
+      const phone = phoneKey(data.phone);
+      const variants = phone.length === 10 ? [phone, "91" + phone] : [phone];
       for (const key of [
         "name:" + data.name.toLowerCase() + data.dob,
-        "phone:" + data.phone,
+        "phone:" + phone,
       ])
         await db`select pg_advisory_xact_lock(hashtext(${key}))`;
       if (
         (
-          await db`select id from patients where deleted_at is null and id!=${data.id || 0} and (phone=${data.phone} or (lower(name)=lower(${data.name}) and dob=${data.dob})) limit 1`
+          await db`select id from patients where deleted_at is null and id!=${data.id || 0}
+            and (phone in ${db(variants)} or (lower(name)=lower(${data.name}) and dob=${data.dob})) limit 1`
         ).length
       )
         reject("Possible duplicate. Review existing matches.", 409);
@@ -258,8 +303,25 @@ export async function prepare(user, token, body) {
   authorize(user, body.action);
   if (typeof body.action !== "string" || !Object.hasOwn(schemas, body.action))
     reject("Unknown action");
-  const { action } = body,
-    data = schemas[action].parse(body.data);
+  const { action } = body;
+  const parsed = schemas[action].safeParse(body.data);
+  if (!parsed.success) {
+    const field = parsed.error.issues[0].path[0];
+    if (action === "Patient" && field === "phone")
+      reject("Enter a phone number with 7–15 digits. You can include +91.");
+    if (action === "Hospital") {
+      if (field === "name")
+        reject("Enter a hospital name of 1–100 characters.");
+      if (field === "address")
+        reject("Keep the address within 200 characters.");
+      if (field === "phone")
+        reject(
+          "Use 7–15 phone digits with optional leading +, spaces or hyphens, up to 20 characters.",
+        );
+    }
+    throw parsed.error;
+  }
+  const data = parsed.data;
   const key = crypto.randomUUID(),
     ack = body.ack === true,
     source = body.assisted === true ? "Assisted" : "Staff";
@@ -285,15 +347,22 @@ export async function confirm(user, token, body) {
       payload: { data, ack, source },
     } = rev;
     const challenge = approval(action, data);
-    if (
-      challenge &&
-      (typeof body.phrase !== "string" ||
-        body.phrase.trim().toUpperCase() !== challenge.word)
-    )
+    const phrase =
+      typeof body.phrase === "string" ? body.phrase.trim().toUpperCase() : "";
+    if (challenge?.word && phrase !== challenge.word)
       reject(
         "Type " + challenge.word + " in the confirmation box to continue.",
         400,
       );
+    // Older clients still send the typed acknowledgement. A button click
+    // can never satisfy a deletion challenge.
+    if (
+      challenge &&
+      !challenge.word &&
+      body.confirmed !== true &&
+      phrase !== "CONFIRM"
+    )
+      reject("Confirm the review to continue.", 400);
     const current = await validate(db, user, action, data, ack);
     const { id, version, ...values } = data;
     let row,
@@ -301,6 +370,10 @@ export async function confirm(user, token, body) {
     if (action === "ViewAudit") {
       row = { id: user.id };
       event = "Opened recent activity";
+    } else if (action === "Hospital") {
+      [row] =
+        await db`update hospital set ${db(values)},version=version+1 where id=1 and version=${version} returning id`;
+      event = "Updated hospital profile";
     } else if (action === "ViewPatient") {
       row = { id };
       event = "Opened patient history";
@@ -332,7 +405,6 @@ export async function confirm(user, token, body) {
       );
       if (id) {
         values.version = version + 1;
-        if (values.status === "Waiting") values.checked_in = new Date();
         [row] =
           await db`update ${table} set ${db(values)} where id=${id} and version=${version} returning id`;
         event =

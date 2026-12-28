@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { displayTime } from "./preferences";
 import {
   ArrowRight,
   CalendarDays,
@@ -94,7 +95,7 @@ export function Doctors({ db, doctors, book }: Row) {
   );
 }
 const palette = [
-  "#3869ef",
+  "var(--chart-blue)",
   "#40c398",
   "#f3b349",
   "#ff8083",
@@ -102,7 +103,7 @@ const palette = [
   "#38b6d3",
 ];
 const date = (iso: string, options: Intl.DateTimeFormatOptions) =>
-  new Date(iso + "T12:00").toLocaleDateString("en-US", options);
+  new Date(iso + "T12:00").toLocaleDateString("en-IN", options);
 function Range({ value, set, label }: Row) {
   return (
     <select
@@ -232,7 +233,12 @@ function Departments({ db, visits }: Row) {
                   fill="none"
                   strokeWidth="8"
                 >
-                  <circle cx="100" cy="100" r={94 - i * 12} stroke="#eff1f4" />
+                  <circle
+                    cx="100"
+                    cy="100"
+                    r={94 - i * 12}
+                    stroke="var(--chart-track)"
+                  />
                   <circle
                     cx="100"
                     cy="100"
@@ -265,7 +271,7 @@ function Departments({ db, visits }: Row) {
   );
 }
 
-function Calendar({ day, change, db, showDay, open, visits }: Row) {
+function Calendar({ day, change, db, showDay, open, visits, prefs }: Row) {
   const first = day.slice(0, 8) + "01";
   const month = new Date(first + "T12:00");
   const offset = month.getDay();
@@ -332,7 +338,7 @@ function Calendar({ day, change, db, showDay, open, visits }: Row) {
                 key={a.id}
                 onClick={() => open("Appointment", a)}
               >
-                <time>{a.slot}</time>
+                <time>{displayTime(a.slot, prefs)}</time>
                 <div>
                   {db.patients.find((p: Row) => p.id === a.patient)?.name}
                   <small>
@@ -353,7 +359,7 @@ function Calendar({ day, change, db, showDay, open, visits }: Row) {
   );
 }
 
-export function Dashboard({ db, day, change, open, go, queue, scope }: Row) {
+export function Dashboard({ db, day, change, open, go, queue, scope, prefs }: Row) {
   const { patients, doctors, user, today, staff, tasks, appointments } = db;
   const readOnly = user.role === "Doctor";
   const visits = appointments.filter((a: Row) => a.status !== "Cancelled");
@@ -465,6 +471,7 @@ export function Dashboard({ db, day, change, open, go, queue, scope }: Row) {
         <Departments db={db} visits={visits} />
         <Calendar
           db={db}
+          prefs={prefs}
           day={day}
           change={change}
           open={open}

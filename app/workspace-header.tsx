@@ -9,6 +9,9 @@ import {
   X,
 } from "lucide-react";
 import type { Row } from "./client";
+import { ThemeButton } from "./preferences";
+import { phoneKey } from "./patient-details.mjs";
+import { longWait } from "./opd-queue";
 
 export function WorkspaceHeader({
   db,
@@ -26,6 +29,8 @@ export function WorkspaceHeader({
   scope,
   side,
   challenge,
+  theme,
+  prefs,
 }: Row) {
   const [panel, setPanel] = useState("");
   const [term, setTerm] = useState("");
@@ -35,6 +40,8 @@ export function WorkspaceHeader({
     (a: Row) => a.day === today && a.status === "Waiting",
   ).length;
   const due = tasks.filter((a: Row) => !a.done && a.day <= today).length;
+  const delayed = appointments.filter((a:Row)=>a.day===today && longWait(a,prefs.waitAlert)).length;
+  const phone = phoneKey(term);
   const value = local ? search : term;
   const matches = (name: string) =>
     name.toLowerCase().includes(term.trim().toLowerCase());
@@ -42,7 +49,7 @@ export function WorkspaceHeader({
     term.trim() && !local
       ? [
           ...patients
-            .filter((p: Row) => matches(p.name))
+            .filter((p: Row) => matches(p.name) || (phone.length>=7 && phoneKey(p.phone).includes(phone)) || term.trim() === "#"+p.id)
             .slice(0, 5)
             .map((p: Row) => ({
               name: p.name,
@@ -106,7 +113,7 @@ export function WorkspaceHeader({
           <input
             aria-label={"Search " + (local ? title : "workspace")}
             value={value}
-            placeholder="Search here..."
+            placeholder={title==="Visit queue" ? "Search patient, doctor or token" : title==="Patients" ? "Name, phone or #ID" : "Search here..."}
             onFocus={() => {
               if (!local && term) setPanel("results");
               else setPanel("");
@@ -150,6 +157,7 @@ export function WorkspaceHeader({
       >
         <RefreshCw />
       </button>
+      <ThemeButton theme={theme} />
       <button
         className={"head-icon " + (waiting + due ? "has-alert" : "")}
         title="Notifications"
@@ -197,6 +205,10 @@ export function WorkspaceHeader({
           >
             Patients waiting <b>{waiting}</b>
           </button>
+          {delayed > 0 && <button className="long-wait" onClick={()=>{
+            show(7);
+            queue("Long wait");
+          }}>Waiting ≥ {prefs.waitAlert} min <b>{delayed}</b></button>}
           {user.role !== "Doctor" && (
             <button
               onClick={() => {

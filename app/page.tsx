@@ -26,7 +26,12 @@ import {
   ClipboardList,
   Check,
   BookOpen,
+  Printer,
 } from "lucide-react";
+import { useTheme, usePreferences, displayDate, displayTime } from "./preferences";
+import { phoneDigits, phoneKey } from "./patient-details.mjs";
+import { OpdSlip } from "./opd-slip";
+import { TokenDisplay, tokenText, inQueue, longWait } from "./opd-queue";
 import { walkthrough } from "./walkthrough";
 import { useAttachment, ImageTools } from "./vision";
 import { runCursor, WorkspaceCursor, type Mark } from "./workspace-cursor";
@@ -36,7 +41,13 @@ import type { Topic } from "./assistant";
 import { slots } from "./schedule";
 import { classify, resolveInteraction, type Choice } from "./interaction";
 import type { Registration } from "./registration";
-import { modelInfo, secretPattern, socialReply, superVL } from "./models.mjs";
+import {
+  agentModels,
+  modelInfo,
+  secretPattern,
+  socialReply,
+  superVL,
+} from "./models.mjs";
 import {
   inference,
   inferenceError,
@@ -68,6 +79,7 @@ import { Timeline, DueFilters, matchesTask } from "./timeline";
 import { Dashboard, Doctors, Portrait } from "./dashboard";
 import { WorkspaceHeader } from "./workspace-header";
 import "./hospital.css";
+import "./settings.css";
 const pages = [
   "Dashboard",
   "Patients",
@@ -119,6 +131,7 @@ const labels: Row = {
   owner: "Assigned to",
 };
 const fields: Row = {
+  Hospital: ["name", "address", "phone"],
   Patient: ["name", "phone", "dob"],
   Appointment: ["patient", "doctor", "day", "slot", "status"],
   "Follow-up": ["patient", "title", "owner", "day"],
@@ -135,20 +148,12 @@ const initials = (name = "") =>
     .map((s) => s[0])
     .join("")
     .slice(0, 2);
-const format = (d: string) =>
-  new Date(d + "T12:00").toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
-const hour = (s: string) =>
-  (+s.slice(0, 2) % 12 || 12) +
-  s.slice(2) +
-  (+s.slice(0, 2) >= 12 ? " PM" : " AM");
 function Avatar({ name, id = 0 }: Row) {
   return <i className={"avatar c" + (id % 6)}>{initials(name)}</i>;
 }
 export default function Home() {
+  const theme = useTheme();
+  const [slipId, setSlipId] = useState<number>();
   const [department, setDepartment] = useState("");
   const [stateFilter, setStateFilter] = useState("");
   const [mark, markControl] = useState<Mark>();
@@ -229,6 +234,13 @@ export default function Home() {
     [saving, V] = useState(false),
     [next, N] = useState<any>(),
     [ack, K] = useState(false);
+  const settings = usePreferences(db?.user.id);
+  const { prefs } = settings;
+  const format = (day: string) => displayDate(day, prefs);
+  const hour = (slot: string) => displayTime(slot, prefs);
+  useEffect(() => {
+    if (!prefs.waitAlert && queueFilter === "Long wait") setQueueFilter("Waiting");
+  }, [prefs.waitAlert, queueFilter]);
   const run = useRef(0),
     reduce = useReducedMotion();
   const { register, reset, setValue, watch, handleSubmit, getValues } =
@@ -245,8 +257,10 @@ export default function Home() {
     reduce: !!reduce,
   });
   const busy = localBusy || screen.running;
-  const nvidia = modelInfo[activeModel]?.provider === "NVIDIA";
-  const vision = nvidia && db?.models?.includes(superVL);
+  const agentic = agentModels.includes(activeModel);
+  const vision =
+    modelInfo[activeModel]?.provider === "NVIDIA" &&
+    db?.models?.includes(superVL);
   live.current = {
     busy,
     saving,
@@ -330,13 +344,13 @@ export default function Home() {
       if (document.visibilityState === "visible" && !saving)
         refresh().catch(() => {});
     };
-    const timer = setInterval(check, 30000);
+    const timer = setInterval(check, prefs.refreshSeconds * 1000);
     document.addEventListener("visibilitychange", check);
     return () => {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", check);
     };
-  }, [db?.user.id, saving]);
+  }, [db?.user.id, saving, prefs.refreshSeconds]);
   function discard() {
     setPhrase("");
     if (review) api("discard", { key: review.key }).catch(() => {});
@@ -439,9 +453,9 @@ export default function Home() {
       ...row,
     });
     N(follow);
-    if (innerWidth <= 1050 && !screen.current()) A(false);
   }
   const direct = [
+    "Hospital",
     "ViewPatient",
     "ViewAudit",
     "DeletePatient",
@@ -449,16 +463,43 @@ export default function Home() {
     "Access",
   ].includes(type);
   const challenge = review?.approval;
+  const dialog = useRef<HTMLFormElement>(null);
   useEffect(() => {
-    if (review && innerWidth <= 1050) A(false);
+    if (!review || !dialog.current) return;
+    const form = dialog.current;
+    // A review can arrive while someone is composing the next message.
+    // Leave the actual textarea and its selection alone.
+    if (!document.activeElement?.closest("aside")) {
+      const target =
+        form.querySelector<HTMLElement>("#approval-phrase") || form;
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: "nearest" });
+    }
+
+    // Autofocus and the agent cursor don't count as human interaction.
+    // This is a visual cue only. Don't rerender a controlled field in the
+    // middle of an input event, before React has received its new value.
+    const timer = window.setTimeout(() => {
+      form.dataset.reminder = "";
+    }, 10_000);
+    function engaged() {
+      window.clearTimeout(timer);
+      delete form.dataset.reminder;
+    }
+    const events = ["pointerdown", "keydown", "input"];
+    for (const event of events) form.addEventListener(event, engaged, true);
+    return () => {
+      engaged();
+      for (const event of events)
+        form.removeEventListener(event, engaged, true);
+    };
   }, [review]);
-  const ready = !challenge || phrase.trim().toUpperCase() === challenge.word;
+  const ready =
+    !challenge?.word || phrase.trim().toUpperCase() === challenge.word;
   useEffect(() => {
-    if (!challenge) return;
+    if (!challenge?.word) return;
     const el = document.getElementById("approval-phrase");
     if (!el) return;
-    el.scrollIntoView({ block: "nearest" });
-    el.focus({ preventScroll: true });
     if (reduce || screen.current()) return;
     const rect = el.getBoundingClientRect();
     C({
@@ -474,7 +515,7 @@ export default function Home() {
   }, [challenge, reduce]);
   if (!db)
     return db === null ? (
-      <Login refresh={refresh} />
+      <Login refresh={refresh} theme={theme} />
     ) : (
       <div className="login">Opening workspace…</div>
     );
@@ -490,6 +531,8 @@ export default function Home() {
       ? appointments.find((a: Row) => a.id === v.id)
       : undefined;
   const isQueue = page === 7;
+  const slip = slipId && appointments.find((visit: Row) => visit.id === slipId);
+  const tokenQuery = search.trim().match(/^(?:token\s*)?#?(\d+)$/i);
   const dayVisits = appointments.filter(
     (a: Row) =>
       a.day === (isQueue ? today : day) &&
@@ -498,11 +541,10 @@ export default function Home() {
   );
   const daily = dayVisits.filter(
     (a: Row) =>
-      (!isQueue ||
-        (queueFilter === "All"
-          ? !!queueActions[a.status]
-          : a.status === queueFilter)) &&
-      matches(patient(a.patient), doctor(a.doctor).name, a.status),
+      (!isQueue || inQueue(a, queueFilter, prefs.waitAlert)) &&
+      (tokenQuery
+        ? a.opd_token === Number(tokenQuery[1])
+        : matches(patient(a.patient), doctor(a.doctor).name, a.status)),
   );
   if (isQueue)
     daily.sort(
@@ -529,10 +571,11 @@ export default function Home() {
             a.slot === s,
         )),
   );
-  const duplicates = patients.filter(
+  const draftPhone = phoneKey(v.phone);
+  const duplicates = type !== "Patient" ? [] : patients.filter(
     (p: Row) =>
       p.id != v.id &&
-      (p.phone === v.phone ||
+      ((draftPhone && phoneKey(p.phone) === draftPhone) ||
         (p.name.toLowerCase() === v.name?.toLowerCase() && p.dob === v.dob)),
   );
   const firstName = v.name?.trim().toLowerCase().split(/\s+/)[0];
@@ -665,26 +708,14 @@ export default function Home() {
           confirm: !snapshot.approval,
           details:
             summary +
-            (snapshot.approval
+            (snapshot.approval?.word
               ? " Type " +
                 snapshot.approval.word +
                 " in the review box, then confirm."
               : " Press Confirm and save to finish. Nothing is saved until you do."),
         });
         F(false);
-        await wait(80);
-        const button = document.getElementById("field-review");
-        if (button && !snapshot.approval) {
-          button.scrollIntoView({ block: "nearest" });
-          const rect = button.getBoundingClientRect();
-          C({
-            x: rect.x + Math.min(rect.width * 0.68, 200),
-            y: rect.y + 8,
-            field: "review",
-          });
-          await wait(reduce ? 0 : 2400);
-          if (key === run.current) C(null);
-        }
+        C(null);
         return;
       } catch (e: any) {
         if (key !== run.current) return;
@@ -747,12 +778,12 @@ export default function Home() {
       if (fromChat && !screen.current())
         updateTurn({
           tool: "Waiting for approval",
-          details:
-            "Type " +
-            snapshot.approval.word +
-            " in the review box to continue.",
+          details: snapshot.approval?.word
+            ? "Type " +
+              snapshot.approval.word +
+              " in the review box to continue."
+            : "Review the details and use the button in the dialog to confirm.",
         });
-      if (innerWidth <= 1050) A(false);
     } catch (e: any) {
       if (signal?.aborted) return;
       if (screen.current()) {
@@ -767,18 +798,41 @@ export default function Home() {
     }
   }
   const command = dismissal(msg);
+  const confirming = /^confirm(?:\s+and\s+save)?[.!]?$/i.test(msg.trim());
+  const confirmable =
+    !!review &&
+    !challenge?.word &&
+    !localBusy &&
+    (!current || current.version === v.version);
   const canSend =
     !saving &&
-    !challenge &&
     !replacement &&
-    (!!command ||
+    ((confirming && confirmable) ||
+      !!command ||
       (!busy &&
         !review &&
         !modelUnavailable &&
         !attachment.loading &&
         (!!msg.trim() || (vision && !!attachment.image))));
-  async function submitChat() {
+  async function submitChat(trusted = false) {
     if (!canSend) return;
+    // Only an explicit send from the composer can approve the open review.
+    // The model, attachments, suggestions and earlier turns never reach here.
+    if (confirming) {
+      if (!trusted) return;
+      G("");
+      if (!confirmable) {
+        setThread((old) => [
+          ...old.slice(-19),
+          {
+            question: msg.trim(),
+            reply: "There’s no open review to confirm.",
+          },
+        ]);
+        return;
+      }
+      return submit(getValues());
+    }
     // Interrupt even an in-flight model request. A queued screenshot is
     // cleared locally before it can turn a dismissal into an image question.
     if (command) {
@@ -891,7 +945,7 @@ export default function Home() {
     // A tab change starts a new task. Only an untouched appointment form
     // may be dismissed without the user explicitly asking to discard it.
     let navigation: string | undefined;
-    if (nvidia && !choice && !tour && !secretPattern.test(text)) {
+    if (agentic && !choice && !tour && !secretPattern.test(text)) {
       const tab = text
         .match(
           /^(?:please\s+)?(?:open|go to|switch to)\s+(?:the\s+)?(.+?)(?:\s+(?:tab|page))?[.!]?$/i,
@@ -950,7 +1004,7 @@ export default function Home() {
         };
       }
     }
-    if (nvidia && !tour && choice?.kind !== "view") {
+    if (agentic && !tour && choice?.kind !== "view") {
       const withheld = secretPattern.test(text);
       const reply = withheld
         ? "Keep passwords and keys out of chat. Enter them yourself in the workspace."
@@ -1170,7 +1224,7 @@ export default function Home() {
             navigate: (dest) => {
               showPage(dest.page);
               if (result.account) setStaffRequest({ ...result.account });
-              setDirectoryOnly(!tour && !nvidia && dest.page === 1);
+              setDirectoryOnly(!tour && !agentic && dest.page === 1);
               B(dest.day || currentDb.today);
               setScope(dest.scope || "Open");
               setQueueFilter(dest.queue || "All");
@@ -1244,7 +1298,6 @@ export default function Home() {
           return;
         }
         K(false);
-        if (innerWidth <= 1050) A(false);
       } else {
         go(plan.type === "Patient" ? 1 : plan.type === "Appointment" ? 2 : 4);
         setDirectoryOnly(plan.type === "Patient");
@@ -1266,6 +1319,10 @@ export default function Home() {
   }
   async function submit(data: Row) {
     if (saving || localBusy || !ready) return;
+    if (!review && type === "Patient" && !/^\d{7,15}$/.test(phoneDigits(data.phone))) {
+      E("Enter 7–15 digits. You can include +91, spaces, parentheses or hyphens.");
+      return;
+    }
     const signal = !review ? screen.signal() : undefined;
     V(true);
     stop();
@@ -1280,7 +1337,10 @@ export default function Home() {
         if (!signal?.aborted) R(snapshot);
         return;
       }
-      const result = await api("confirm", { key: review.key, phrase });
+      const result = await api("confirm", {
+        key: review.key,
+        ...(challenge?.word ? { phrase } : { confirmed: true }),
+      });
       const fresh = await refresh().catch(() => setOffline(true));
       if (type === "ViewPatient" && pendingEdit.current) {
         const changes = pendingEdit.current;
@@ -1341,7 +1401,7 @@ export default function Home() {
         setProfile(type === "ViewPatient" ? result.id : undefined);
         if (type === "DeletePatient") context.current = {};
         P(1);
-      } else if (type === "ViewAudit") P(6);
+      } else if (type === "ViewAudit" || type === "Hospital") P(6);
       else if (type === "Access") P(5);
       else if (type === "Appointment") {
         if (!isQueue) P(2);
@@ -1442,6 +1502,8 @@ export default function Home() {
     close();
   }
   const readOnly = user.role === "Doctor";
+  const hideContact = directoryOnly || prefs.hideContact;
+  const phoneSearch = phoneKey(search);
   const showList = page !== 0 && !(page === 1 && selected);
   const additions =
     !readOnly &&
@@ -1476,6 +1538,7 @@ export default function Home() {
   return (
     <div
       className={"shell " + (side ? "withAI " : "") + (menu ? "menu" : "")}
+      data-compact={prefs.compact || undefined}
       onKeyDown={(e) => {
         if (e.key === "Escape" && menu) M(false);
       }}
@@ -1489,7 +1552,7 @@ export default function Home() {
         />
       )}
       <nav
-        inert={!!challenge}
+        inert={!!review}
         aria-label="Workspace navigation"
         onKeyDown={(e) => {
           if (!menu || e.key !== "Tab") return;
@@ -1555,16 +1618,16 @@ export default function Home() {
             <ArrowRight />
           </b>
         </button>
-        <div className="org">
-          <Hospital /> City Hospital
+        <div className="org" title={db.hospital?.name}>
+          <Hospital /> <span>{db.hospital?.name || "City Hospital"}</span>
         </div>
       </nav>
       <section inert={menu}>
         <WorkspaceHeader
           key={page + ":" + !!selected}
-          {...{ db, menu, offline, refresh, search, side, toggle, go }}
+          {...{ db, menu, offline, refresh, search, side, toggle, go, theme, prefs }}
           setMenu={M}
-          challenge={!!challenge}
+          challenge={!!review}
           title={pages[page]}
           local={showList && page !== 6}
           setSearch={(value: string) => {
@@ -1574,10 +1637,10 @@ export default function Home() {
           queue={setQueueFilter}
           scope={setScope}
         />
-        <main ref={main} inert={!!challenge}>
+        <main ref={main} inert={!!review}>
           {page === 0 && (
             <Dashboard
-              {...{ db, day, open, go }}
+              {...{ db, day, open, go, prefs }}
               change={B}
               queue={setQueueFilter}
               scope={setScope}
@@ -1635,7 +1698,7 @@ export default function Home() {
                       </button>
                     </div>
                   )}
-                  {isQueue && <small>{format(today)}</small>}
+                  {isQueue && <small>{format(today)} · {db.time} IST</small>}
                   {(department || stateFilter) && (
                     <button
                       className="link"
@@ -1649,6 +1712,7 @@ export default function Home() {
                   )}
                 </div>
               )}
+              {isQueue && <TokenDisplay {...{db, department, offline, refresh}} />}
               {additions && (
                 <button
                   className="primary"
@@ -1676,6 +1740,7 @@ export default function Home() {
           {page === 1 && selected && (
             <Timeline
               db={db}
+              prefs={prefs}
               patient={selected}
               open={open}
               back={() => setProfile(undefined)}
@@ -1693,7 +1758,7 @@ export default function Home() {
             />
           )}
           {showList && page !== 3 && (
-            <div className={"box list-page page-" + page}>
+            <div className={page===6 ? "settings-page page-6" : "box list-page page-" + page}>
               {page === 1 && scope === "New today" && (
                 <button onClick={() => setScope("Open")}>
                   Registered today <X />
@@ -1704,6 +1769,7 @@ export default function Home() {
                   {[
                     "All",
                     "Waiting",
+                    ...(prefs.waitAlert ? ["Long wait"] : []),
                     "In consultation",
                     "Scheduled",
                     "Completed",
@@ -1714,13 +1780,11 @@ export default function Home() {
                       className={queueFilter === tab ? "chosen" : ""}
                       onClick={() => setQueueFilter(tab)}
                     >
-                      {tab === "All" ? "Active" : tab}{" "}
+                      {tab === "All" ? "Active" : tab === "Long wait" ? "≥ " + prefs.waitAlert + " min" : tab}{" "}
                       <small>
                         {
                           dayVisits.filter((a: Row) =>
-                            tab === "All"
-                              ? !!queueActions[a.status]
-                              : a.status === tab,
+                            inQueue(a, tab, prefs.waitAlert),
                           ).length
                         }
                       </small>
@@ -1740,7 +1804,7 @@ export default function Home() {
                   ].join("/")}
                   headings={[
                     "Patient name",
-                    "Date",
+                    isQueue ? "OPD token" : "Date",
                     "Time",
                     "Department",
                     "Doctor name",
@@ -1755,7 +1819,9 @@ export default function Home() {
                           {patient(a.patient)}
                         </div>
                       </td>
-                      <td>{format(a.day)}</td>
+                      <td>
+                        {isQueue ? (a.opd_token ? <b className="opd-number">{tokenText(a.opd_token)}</b> : "—") : format(a.day)}
+                      </td>
                       <td>{hour(a.slot)}</td>
                       <td>{doctor(a.doctor).department}</td>
                       <td>
@@ -1768,19 +1834,14 @@ export default function Home() {
                         <em className={"status t" + statuses.indexOf(a.status)}>
                           {a.status}
                         </em>
-                        {isQueue && a.status === "Waiting" && a.checked_in && (
-                          <small>
-                            {Math.max(
-                              0,
-                              Math.floor(
-                                (Date.now() - Date.parse(a.checked_in)) / 60000,
-                              ),
-                            )}{" "}
-                            min waiting
+                        {isQueue && a.status === "Waiting" && a.wait_minutes != null && (
+                          <small className={longWait(a,prefs.waitAlert) ? "long-wait" : ""}>
+                            {a.wait_minutes} min waiting
                           </small>
                         )}
                       </td>
                       <td>
+                        <div className="visit-actions">
                         {isQueue && queueActions[a.status] && !readOnly ? (
                           <button
                             className="advance"
@@ -1803,6 +1864,14 @@ export default function Home() {
                             <ChevronRight />
                           </button>
                         )}
+                        {!["Cancelled", "No show"].includes(a.status) && (
+                          <button data-human="" title={a.opd_token ? "Print OPD token slip" : "Print appointment slip"}
+                            aria-label={"Print slip for appointment #" + a.id}
+                            onClick={e=>{e.stopPropagation();setSlipId(a.id);}}>
+                            <Printer />
+                          </button>
+                        )}
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -1830,7 +1899,7 @@ export default function Home() {
                         (scope !== "New today" || p.created === today) &&
                         (search.startsWith("#")
                           ? search === "#" + p.id
-                          : matches(p.name, p.phone, p.id)),
+                          : matches(p.name, p.phone, p.id) || (phoneSearch && phoneKey(p.phone).includes(phoneSearch))),
                     )
                     .map((p: Row) => (
                       <tr key={p.id}>
@@ -1852,8 +1921,8 @@ export default function Home() {
                             {p.name} · #{p.id}
                           </button>
                         </td>
-                        <td>{directoryOnly ? "Private" : p.phone}</td>
-                        <td>{directoryOnly ? "Private" : p.dob}</td>
+                        <td>{hideContact ? "Private" : p.phone}</td>
+                        <td>{hideContact ? "Private" : format(p.dob)}</td>
                         <td>
                           {latest.has(p.id)
                             ? format(latest.get(p.id).day)
@@ -1951,22 +2020,27 @@ export default function Home() {
                   }
                 />
               )}
-              {page === 6 && <Account {...db} />}
+              {page === 6 && <Account {...db} {...{theme,settings,saving}} review={requestApproval} />}
             </div>
           )}
         </main>
         {type && (
-          <div className="shade">
+          <div className={review ? "shade review-focus" : "shade"}>
             <form
+              ref={dialog}
               className="dialog"
               role="dialog"
+              tabIndex={-1}
               aria-labelledby="dialog-title"
-              aria-modal={!!challenge}
+              aria-modal={!!review && !side}
               onKeyDown={(event) => {
                 if (event.key === "Escape") cancelDraft();
               }}
               onSubmit={(event) => {
-                if (review && !event.nativeEvent.isTrusted) {
+                if (
+                  review &&
+                  (!challenge?.word || !event.nativeEvent.isTrusted)
+                ) {
                   event.preventDefault();
                   return;
                 }
@@ -1987,7 +2061,7 @@ export default function Home() {
                   type="button"
                   aria-label="Ask assistant"
                   className="agent-toggle"
-                  disabled={!!review}
+                  disabled={saving}
                   onClick={() => A(true)}
                 >
                   <Sparkles />
@@ -2023,7 +2097,7 @@ export default function Home() {
               )}
               {fields[type].map((f: string) => (
                 <label key={f} className={cursor?.field === f ? "target" : ""}>
-                  {labels[f]}
+                  {type === "Hospital" ? ({name:"Hospital name",address:"Address",phone:"Phone number"})[f] : labels[f]}
                   {review ||
                   readOnly ||
                   (current &&
@@ -2034,7 +2108,7 @@ export default function Home() {
                     <strong>
                       {options[f]?.find(
                         ([id]: any) => id == (review?.data || v)[f],
-                      )?.[1] || (review?.data || v)[f]}
+                      )?.[1] || (review?.data || v)[f] || "—"}
                     </strong>
                   ) : options[f] ? (
                     <select
@@ -2066,8 +2140,9 @@ export default function Home() {
                           : undefined
                       }
                       max={f === "dob" ? today : undefined}
-                      pattern={f === "phone" ? "[0-9]{7,15}" : undefined}
-                      placeholder={f === "phone" ? "7–15 digits" : undefined}
+                      inputMode={f === "phone" ? "tel" : undefined}
+                      maxLength={f==="phone" ? 32 : undefined}
+                      placeholder={f === "phone" ? "+91 98765 43210 or 7–15 digits" : undefined}
                       {...register(f, {
                         onChange: () => {
                           stop();
@@ -2133,6 +2208,19 @@ export default function Home() {
                 {(!readOnly || type === "ViewPatient") && (
                   <button
                     id="field-review"
+                    type={review && !challenge?.word ? "button" : "submit"}
+                    onMouseDown={(event) => {
+                      if (
+                        event.button === 0 &&
+                        document.activeElement?.matches(".composer textarea")
+                      )
+                        event.preventDefault();
+                    }}
+                    onClick={(event) => {
+                      if (review && !event.isTrusted) event.preventDefault();
+                      else if (review && !challenge?.word)
+                        void submit(getValues());
+                    }}
                     data-review-draft={!review && !direct ? "" : undefined}
                     data-human={review || direct ? "" : undefined}
                     className={
@@ -2162,8 +2250,9 @@ export default function Home() {
           </div>
         )}
       </section>
+      {slip && <OpdSlip db={db} visit={slip} language={prefs.language} onClose={()=>setSlipId(undefined)}/>}
       {side && (
-        <aside inert={!!challenge}>
+        <aside>
           <header>
             <Sparkles />
             AI Assistant
@@ -2254,7 +2343,7 @@ export default function Home() {
                 busy={busy}
                 registration={registration}
                 ask={
-                  (!type || nvidia) && !saving && !review && !attachment.image
+                  (!type || agentic) && !saving && !review && !attachment.image
                     ? ask
                     : undefined
                 }
@@ -2277,7 +2366,7 @@ export default function Home() {
               onDismiss={() => setPlan(undefined)}
             />
           )}
-          {busy && !challenge && (
+          {busy && (
             <button className="stop-agent" onClick={interrupt}>
               Stop agent
             </button>
@@ -2289,7 +2378,7 @@ export default function Home() {
               e.currentTarget
                 .querySelector("textarea")
                 ?.focus({ preventScroll: true });
-              void submitChat();
+              if (!confirming) void submitChat();
             }}
           >
             {vision && (
@@ -2300,7 +2389,11 @@ export default function Home() {
             )}
             <textarea
               aria-label="Ask assistant"
-              disabled={!!challenge}
+              className={
+                confirming && confirmable && canSend
+                  ? "confirm-command"
+                  : undefined
+              }
               onPaste={(e) => {
                 const file = e.clipboardData.files[0];
                 if (vision && file && !busy && !saving && !review) {
@@ -2310,13 +2403,15 @@ export default function Home() {
               }}
               maxLength={800}
               placeholder={
-                review
-                  ? "Review the request to continue"
-                  : vision && attachment.image
-                    ? "Ask about this image or describe a task…"
-                    : registration
-                      ? "Enter patient details…"
-                      : "Ask anything…"
+                challenge?.word
+                  ? "Use the review dialog to approve deletion"
+                  : review
+                    ? "Type confirm to approve or close to cancel"
+                    : vision && attachment.image
+                      ? "Ask about this image or describe a task…"
+                      : registration
+                        ? "Enter patient details…"
+                        : "Ask anything…"
               }
               value={msg}
               onChange={(e) => G(e.target.value)}
@@ -2327,7 +2422,7 @@ export default function Home() {
                   !e.nativeEvent.isComposing
                 ) {
                   e.preventDefault();
-                  void submitChat();
+                  if (!e.repeat) void submitChat(e.isTrusted);
                 }
               }}
             />
@@ -2365,6 +2460,10 @@ export default function Home() {
               </small>
               <button
                 className="primary"
+                type={confirming ? "button" : "submit"}
+                onClick={(event) => {
+                  if (confirming) void submitChat(event.isTrusted);
+                }}
                 onMouseDown={(e) => {
                   if (e.button === 0) e.preventDefault();
                 }}
@@ -2381,8 +2480,9 @@ export default function Home() {
             ) : (
               activeModel && (
                 <small className="provider-info">
-                  {nvidia
-                    ? "NVIDIA sees chat and workspace data, including phone numbers and birth dates. Use fictional data only."
+                  {agentic
+                    ? modelInfo[activeModel].provider +
+                      " sees chat and workspace data, including phone numbers and birth dates. Use fictional data only."
                     : "Chats go to Anthropic. Use fictional data only."}
                 </small>
               )
@@ -2400,14 +2500,15 @@ export default function Home() {
               return;
             }
             K(false);
-            if (innerWidth <= 1050) A(false);
             fill(replacement.type, replacement.data);
           }}
         />
       )}
       {mark && <WorkspaceCursor mark={mark} reduce={!!reduce} />}
-      {screen.mark && <WorkspaceCursor mark={screen.mark} reduce={!!reduce} />}
-      {screen.running && (!side || challenge) && (
+      {screen.mark && !review && (
+        <WorkspaceCursor mark={screen.mark} reduce={!!reduce} />
+      )}
+      {screen.running && !side && (
         <div className="agent-dock">
           <Sparkles aria-hidden />
           <span role="status">{screen.progress}</span>
@@ -2416,7 +2517,7 @@ export default function Home() {
           </button>
         </div>
       )}
-      {cursor && (
+      {cursor && (!review || cursor.field === "approval") && (
         <motion.div
           className={
             cursor.field === "approval" ? "cursor approval-tip" : "cursor"

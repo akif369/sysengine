@@ -31,9 +31,9 @@ Ask “How many patients are waiting?” or “Find the doctor shown on this car
 
 If Cleo suggests an action, verify the names, numbers and dates, edit the request as needed, then choose **Run in workspace**. The usual role restrictions and confirmation steps still apply. Image text alone cannot launch a workspace action.
 
-### NVIDIA screen control
+### Screen control (NVIDIA and Claude CLI)
 
-Select **NVIDIA · Lightning** and try “Open Doctors and type hello” or “Register Akif Anvar and book with Dr Anjali tomorrow at 10 PM”. Cleo reads the active workspace or dialog, chooses one action, and reads the result before choosing again. It can click, type, select, press common keys, scroll, point, and look up patients or availability within your role. This is an in-app cursor. It cannot control the operating system, other tabs, the clipboard or arbitrary websites.
+Select **NVIDIA · Lightning** or **Claude CLI** and try “Open Doctors and type hello” or “Register Akif Anvar and book with Dr Anjali tomorrow at 10 PM”. Cleo reads the active workspace or dialog, chooses one action, and reads the result before choosing again. It can click, type, select, press common keys, scroll, point, and look up patients or availability within your role. This is an in-app cursor. It cannot control the operating system, other tabs, the clipboard or arbitrary websites.
 
 Watch the steps in chat. If Cleo asks for registration details, send the phone number (7–15 digits) and birth date together or in separate replies. Use DD-MM-YYYY or YYYY-MM-DD. For example, 07-01-2004 means 7 January 2004. If a time is unavailable, choose another available time. Check the actual form before confirming. A model can miss a detail or pick the wrong record. Each save requires a separate human review. Only a successful confirmation and refresh let Cleo continue a linked task.
 
@@ -43,13 +43,13 @@ The browser sends a bounded description of visible controls, field values, optio
 
 ### Other modes
 
-With Claude, try “Open Doctors and type hello” or “Show me your cursor”. The model can choose a search field or point to controls available to your role. Reduced motion skips the movement and types the whole filter at once.
+With Claude Sonnet 5.5, try “Open Doctors and type hello” or “Show me your cursor”. The model can choose a search field or point to controls available to your role. Reduced motion skips the movement and types the whole filter at once.
 
 Ask “How many appointments are available tomorrow?” to compare **Booked** and **Available** in chat. Availability counts future half-hour slots per active doctor in hospital time. Two doctors free at the same time count as two slots. Select a doctor and time to start a draft. Cleo rechecks the slot first. A draft does not reserve a slot.
 
 Booking is agentic. Say “Book Dr Anjali for John Smith tomorrow at 10 am” and Cleo finds the doctor and patient, checks the slot, fills the form and runs the server review itself. Your only step is **Confirm and save**. If the time is outside 9 AM–5 PM or already taken, Cleo shows that doctor’s open times; pick one and it prepares the booking again. If the patient isn’t registered, Cleo offers **Register … and book**, asks only for the phone number and date of birth, then books the visit for your confirmation. Names, dates and times are matched loosely: “Dr Anjli”, “pirya sharma”, “tommaorow”, “next monday”, “19 dec”, “10:00pm” and “at 3” all resolve. When the time is missing Cleo shows the doctor’s open times instead of opening an incomplete form. Confirm in the dialog or with **Confirm and save** right in the chat.
 
-### Multi-step plans (Claude)
+### Multi-step plans (Claude Sonnet 5.5)
 
 Ask for several things at once, for example “Book Priya Sharma with Dr Shah tomorrow at 2 pm, add a follow-up to call her, then show the queue”. The model returns a plan; the **Cleo is working** card lists each step and ticks it off. Each step runs through the same checks as a typed request, and every change stops for your confirmation before the next step starts. If a step needs an answer (a missing time, an unregistered patient) the plan waits; answer, then press **Continue plan**. **Stop plan**, **Stop agent** or Escape stops it. The model still receives no database rows: names and times are resolved locally in the browser.
 
@@ -59,7 +59,7 @@ The engine lives in `app/engine.ts`: page, modal and form registries, tolerant r
 
 Docker Desktop doesn’t pass file changes from a Windows folder into containers. `compose.yaml` turns on polling for the web container. After editing `api.mjs`, `agent.mjs`, `extract.mjs` or `operations.mjs`, run `docker compose restart api`.
 
-In Local only and Claude modes, “Add a new patient” starts an in-chat checklist. Supply the full name, phone number and birth date together or across messages. Use YYYY-MM-DD for dates. Cleo asks only for missing details before filling the editable form. **Open form** lets you finish manually. **Cancel** discards the partial registration. Use **Keep draft** or **Use new details** when a chat instruction would replace an existing form field.
+In Local only and Claude Sonnet 5.5 modes, “Add a new patient” starts an in-chat checklist. Supply the full name, phone number and birth date together or across messages. Use YYYY-MM-DD for dates. Cleo asks only for missing details before filling the editable form. **Open form** lets you finish manually. **Cancel** discards the partial registration. Use **Keep draft** or **Use new details** when a chat instruction would replace an existing form field.
 
 Try these requests with fictional demo records. Substitute record numbers from your demo.
 
@@ -75,21 +75,23 @@ Try these requests with fictional demo records. Substitute record numbers from y
 
 Cleo uses the signed-in workspace. Doctors retain their existing restricted view. Record matching, counts, slot checks and status transitions use the CRM’s data. The thread keeps up to 20 exchanges in page memory. **New chat** clears it. **Stop agent** interrupts a request or form fill. You can edit the draft yourself. The on-screen pointer shows the field Cleo is filling. It never types an approval.
 
-Review each write separately, including a registration and its linked booking. Use **CONFIRM** to open confidential patient history or admin activity through Cleo, register or edit a patient, move or cancel a booking, record a no-show or change staff access. Use **DELETE** to remove a follow-up or an unlinked patient. The keyword goes in the review box. Chat messages cannot authorize actions. Each server review binds the session, operation and validated values for five minutes. The API checks the keyword, permissions and current records at confirmation. Retrying a successful request returns the original receipt. Changes and audit events commit together.
+Review each change separately, including a registration and its linked booking. Check the details, then use the action button or send **confirm** in Cleo's chat. The app handles that message locally for the open review only. After 10 seconds without interaction with the review, the workspace dims and highlights the next control. Chat stays in color and keeps your typing position. On small screens the chat input sits below the form. Deleting a follow-up or unlinked patient still requires typing **DELETE** in the review dialog. Each server review binds the session, operation and validated values for five minutes. The API checks approval, permissions and current records at confirmation. Retrying a successful request returns the original receipt. Changes and audit events commit together.
 
 Patient deletion is admin-only and blocked for patients with appointments or remaining follow-ups. Deleted patients and follow-ups are hidden with a deletion timestamp. There is no permanent erase or restore command. Removing a visit means cancelling it and retaining history. For staff creation, administrators can have Cleo open a prefilled account form. Check the name, role and department, enter the initial password in the form and type **CONFIRM** there. This form submits directly to the staff endpoint, which checks the administrator role and confirmation. Times use Asia/Kolkata and half-hour slots from 9 am to 5 pm.
 
-The typed prompt for viewing private information is an assistant safeguard. The regular authenticated workspace still loads the fields each role can see and manual access works as before. The Assisted source on audit entries is a client label. The API decides when confirmation is required independently of that label.
+The review for viewing private information is an assistant safeguard. The regular authenticated workspace still loads the fields each role can see and manual access works as before. The Assisted source on audit entries is a client label. The API decides when confirmation is required independently of that label.
 
 ## Claude and NVIDIA setup
 
+**Claude CLI** is available as a separate model in Cleo. It operates the workspace through the same screen agent as the NVIDIA models. Image analysis still needs NVIDIA Super VL. Follow the [standalone connector setup](claude-connector/README.md) to issue an app key, start the host service and connect Sysengine or another backend. It supports OpenAI Chat Completions, Anthropic Messages and per-app usage limits. The demo API reads `~/.config/sysengine/claude-cli.env`. The private API accepts `CLAUDE_CLI_URL` and `CLAUDE_CLI_KEY` in `.env.private`. Run `node --test connector-test.mjs` to check the Sysengine integration offline.
+
 Cleo defaults to **NVIDIA · Lightning** when an NVIDIA key is configured. Claude Sonnet 5.5 remains available through the previous command and plan interface. Create `~/.config/sysengine/anthropic.env` in the host user's home directory with one line, `ANTHROPIC_API_KEY=your-key`. Use a funded Anthropic API account. Set `ANTHROPIC_ENV_FILE` to override the file path. Requests use the [Anthropic Messages API with structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs).
 
-The picker below the message box lists configured providers and **Local only**. Select **NVIDIA · Super VL 120B** for [Nemotron 3.5 Super VL 120B A12B](https://build.nvidia.com/nvidia/nemotron-3.5-super-vl-120b-a12b/apireference). Cleo uses the same text description of the workspace for all NVIDIA models. Model choices apply until the page reloads. To set a different default, use `NVIDIA_MODEL=nvidia/nemotron-3.5-super-vl-120b-a12b` or `NVIDIA_MODEL=nvidia/nemotron-3.5-bolt-e4b`.
+The picker below the message box lists configured providers and **Local only**. Select **NVIDIA · Super VL 120B** for [Nemotron 3.5 Super VL 120B A12B](https://build.nvidia.com/nvidia/nemotron-3.5-super-vl-120b-a12b/apireference). Cleo uses the same text description of the workspace for all NVIDIA models and Claude CLI. Model choices apply until the page reloads. To set a different default, use `NVIDIA_MODEL=nvidia/nemotron-3.5-super-vl-120b-a12b` or `NVIDIA_MODEL=nvidia/nemotron-3.5-bolt-e4b`.
 
 The demo API reads `NVIDIA_API_KEY` from `~/.config/sysengine/nvidia.env` in the host user's home directory. Keep both files outside the repository and restrict access to your account. Set `NVIDIA_ENV_FILE` to override this location. After changing either key, run `docker compose up -d --no-deps --force-recreate api` and refresh the browser. Treat Docker environment and configuration dumps as sensitive.
 
-**Use fictional data only with hosted models.** NVIDIA receives recent conversation context, workspace text, record names, phone numbers, dates of birth, editable values, dropdown options, lookup results and recent steps while you use Cleo. Password and approval inputs are excluded. Claude receives chat, page and role context, and limited tool summaries. Never type real patient details or credentials in chat. Starting a new chat or switching models clears the history sent on the next turn.
+**Use fictional data only with hosted models.** With an NVIDIA model or Claude CLI selected, that provider receives recent conversation context, workspace text, record names, phone numbers, dates of birth, editable values, dropdown options, lookup results and recent steps while you use Cleo. Password and approval inputs are excluded. Claude Sonnet 5.5 receives chat, page and role context, and limited tool summaries. Never type real patient details or credentials in chat. Starting a new chat or switching models clears the history sent on the next turn.
 
 Choose **Local only** for rule-based commands within the CRM. Without a key, or with `CRM_LOCAL_ONLY=true` in the Compose environment, this is the only mode. If a hosted request fails, check the current workspace before retrying. Earlier steps may already have run. It never automatically sends the request to a second provider. The private deployment uses separate credentials and does not load the demo key files.
 
@@ -122,7 +124,7 @@ The suite checks assistant drafts, cancellation, conflicts, role restrictions, d
 
 Run `node --test provider-test.mjs` for offline provider checks. With a funded Anthropic key and the demo running, `node claude-test.mjs` sends a single greeting, selects Claude and verifies that the reply came from the API. Insufficient credits produce a nonzero exit even if the billing notice works. Run `node cursor-test.mjs --claude` for the live Claude search and walkthrough checks. Live checks use API credits.
 
-Run `node agent-test.mjs --super-vl` for browser checks with simulated responses. For an optional live Super VL registration check, use `node agent-test.mjs --live --super-vl` against the NVIDIA-enabled demo. Run `node nvidia-test.mjs` to check all three NVIDIA models. These live tests use API quota, fictional workspace data and simulated saves.
+Run `node agent-test.mjs --super-vl` for browser checks with simulated responses. For an optional live Super VL registration check, use `node agent-test.mjs --live --super-vl` against the NVIDIA-enabled demo. Run `node nvidia-test.mjs` to check all three NVIDIA models. These live tests use API quota, fictional workspace data and simulated saves. Substitute `--claude-cli` for `--super-vl` to run the browser checks with Claude CLI. Live runs need the connector.
 
 Run `node agent-test.mjs --visual` for walkthrough, screenshot, upload, paste, search and registration checks with simulated responses. Add `--live --super-vl` for the live image and agent calls on fictional data.
 

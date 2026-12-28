@@ -1,5 +1,12 @@
-import { useLayoutEffect, useRef, useState } from "react";
-import { motion } from "motion/react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  animate,
+  motion,
+  useMotionValue,
+  useSpring,
+  useTransform,
+  useVelocity,
+} from "motion/react";
 import { ArrowLeft, ArrowRight, Check, Sparkles, X } from "lucide-react";
 import { controlsFor, guideTargets } from "./workflow.mjs";
 import { wait } from "./agent";
@@ -17,7 +24,51 @@ type Tour = Step & {
   count: number;
   choose: (delta: number) => void;
 };
-export type Mark = { element: HTMLElement; tour?: Tour; press?: boolean };
+export type Mark = {
+  element: HTMLElement;
+  tour?: Tour;
+  press?: boolean;
+  /** Cleo is deciding the next action; the hand rests where it last acted. */
+  thinking?: boolean;
+};
+
+// The hand survives remounts (review dialogs, page changes) by remembering
+// where it last rested, so it never snaps back to the corner mid-task.
+let resting: { x: number; y: number } | undefined;
+function aim(box: DOMRect) {
+  return {
+    x: Math.min(
+      innerWidth - 36,
+      box.left + Math.min(box.width * 0.64, box.width - 4) - 13,
+    ),
+    y: Math.min(innerHeight - 48, box.bottom - 10),
+  };
+}
+/** How long the hand needs to glide to `element`, so actions wait for arrival. */
+export function travel(element: HTMLElement) {
+  const to = aim(element.getBoundingClientRect());
+  const from = resting ?? { x: innerWidth * 0.79, y: innerHeight * 0.78 };
+  const distance = Math.hypot(to.x - from.x, to.y - from.y);
+  return Math.round(Math.min(720, 240 + Math.sqrt(distance) * 14));
+}
+/** Human typing rhythm: uneven keystrokes, a beat longer after spaces. */
+export function keystroke(base: number, letter: string) {
+  return base * (0.55 + Math.random() * 0.9) * (letter === " " ? 1.6 : 1);
+}
+// x leads y slightly, which bends every move into a soft natural arc.
+const glideX = {
+  type: "spring",
+  stiffness: 210,
+  damping: 26,
+  mass: 0.9,
+} as const;
+const glideY = {
+  type: "spring",
+  stiffness: 165,
+  damping: 24,
+  mass: 1,
+} as const;
+const ring = { type: "spring", stiffness: 260, damping: 30 } as const;
 
 export async function runCursor({
   view,
@@ -62,8 +113,9 @@ export async function runCursor({
     throw new Error("Control unavailable");
   }
   async function point(element: HTMLElement, press = false) {
+    const glide = travel(element);
     mark({ element });
-    await pause(460);
+    await pause(glide);
     if (press) {
       mark({ element, press: true });
       await pause(185);
@@ -98,7 +150,7 @@ export async function runCursor({
           signal.throwIfAborted();
           value += letter;
           write(value);
-          await pause(Math.min(100, 2200 / letters.length));
+          await pause(keystroke(Math.min(100, 2200 / letters.length), letter));
         }
       }
       await pause(420);
@@ -145,8 +197,22 @@ export function WorkspaceCursor({
   mark: Mark;
   reduce: boolean;
 }) {
-  const { element, tour, press } = mark;
+  const { element, tour, press, thinking } = mark;
   const card = useRef<HTMLDivElement>(null);
+  const start = resting ?? { x: innerWidth * 0.79, y: innerHeight * 0.78 };
+  const hx = useMotionValue(
+    reduce ? aim(element.getBoundingClientRect()).x : start.x,
+  );
+  const hy = useMotionValue(
+    reduce ? aim(element.getBoundingClientRect()).y : start.y,
+  );
+  // Lean into the direction of travel, then settle upright.
+  const lean = useSpring(
+    useTransform(useVelocity(hx), [-2400, 0, 2400], [-27, -14, -1], {
+      clamp: true,
+    }),
+    { stiffness: 320, damping: 28 },
+  );
   const next = useRef<HTMLButtonElement>(null);
   const [bounds, setBounds] = useState(() => element.getBoundingClientRect());
   const [pos, setPos] = useState({ left: 0, top: 0 });
@@ -178,37 +244,55 @@ export function WorkspaceCursor({
       window.removeEventListener("scroll", measure, true);
     };
   }, [element, tour]);
-  const x = Math.min(
-    innerWidth - 36,
-    bounds.left + Math.min(bounds.width * 0.64, bounds.width - 4) - 13,
-  );
-  const y = Math.min(innerHeight - 48, bounds.bottom - 10);
+  const { x, y } = aim(bounds);
+  useEffect(() => {
+    resting = { x, y };
+    if (reduce) {
+      hx.set(x);
+      hy.set(y);
+      return;
+    }
+    const moves = [animate(hx, x, glideX), animate(hy, y, glideY)];
+    return () => moves.forEach((m) => m.stop());
+  }, [x, y, reduce]);
   const last = tour && tour.index === tour.count - 1;
+  const frame = {
+    left: bounds.left - 4,
+    top: bounds.top - 4,
+    width: bounds.width + 8,
+    height: bounds.height + 8,
+  };
   return (
     <>
-      <div
+      <motion.div
         aria-hidden="true"
-        className={"cleo-focus" + (tour ? " teaching" : "")}
-        style={{
-          left: bounds.left - 4,
-          top: bounds.top - 4,
-          width: bounds.width + 8,
-          height: bounds.height + 8,
-        }}
+        className={
+          "cleo-focus" +
+          (tour ? " teaching" : "") +
+          (thinking ? " thinking" : "")
+        }
+        initial={reduce ? false : { ...frame, opacity: 0, scale: 1.06 }}
+        animate={{ ...frame, opacity: 1, scale: 1 }}
+        transition={reduce ? { duration: 0 } : ring}
       />
       <motion.div
         aria-hidden="true"
-        className={"cleo-hand" + (press ? " press" : "")}
-        initial={
-          reduce ? false : { x: innerWidth * 0.79, y: innerHeight * 0.78 }
+        className={
+          "cleo-hand" + (press ? " press" : "") + (thinking ? " thinking" : "")
         }
-        animate={{ x, y }}
-        transition={{ duration: reduce ? 0 : 0.43, ease: [0.26, 0.7, 0.25, 1] }}
+        style={{ x: hx, y: hy }}
       >
-        <svg viewBox="0 0 32 34" strokeLinejoin="round" strokeLinecap="round">
+        <motion.svg
+          viewBox="0 0 32 34"
+          strokeLinejoin="round"
+          strokeLinecap="round"
+          style={{ rotate: lean }}
+        >
           <path d="M10.5 19V4.5a2.65 2.65 0 0 1 5.3 0V14v-2a2.5 2.5 0 0 1 5 0v2.7-1.3a2.5 2.5 0 0 1 5 0v2.5-.6a2.35 2.35 0 0 1 4.7 0v5.1c0 6.8-3.8 11.5-10.8 11.5H18c-4.1 0-6.6-1.3-9.2-4.4l-6.5-8a2.7 2.7 0 0 1 3.9-3.7l4.3 4Z" />
-        </svg>
-        <b className={x > innerWidth - 96 ? "flip" : ""}>Cleo</b>
+        </motion.svg>
+        <b className={x > innerWidth - 96 ? "flip" : ""}>
+          {thinking ? "Cleo · thinking" : "Cleo"}
+        </b>
       </motion.div>
       {tour && (
         <div

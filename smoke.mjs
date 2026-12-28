@@ -63,7 +63,8 @@ try {
   await draft();
   await page.fill("#field-name", "Tara Sen Demo " + phone.slice(-6));
   await click("Review details");
-  await page.fill("#approval-phrase", "confirm");
+  await page.locator(".review-focus").waitFor();
+  assert.equal(await page.locator("#approval-phrase").count(), 0);
   await click("Confirm and save");
   // Cleo fills the linked booking and opens the review on its own.
   await page

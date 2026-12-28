@@ -424,3 +424,109 @@ test("image analysis accepts bounded JPEGs, strips metadata and never executes r
   await assert.rejects(analyzeImage(data, caller), { publicStatus: 502 });
   assert.equal(calls, 2);
 });
+
+test("names come only from the user, and the newest correction wins", async (t) => {
+  const { patientName } = await import("./app/patient-details.mjs");
+  assert.equal(patientName(["name is rahul sharma"]), "rahul sharma");
+  assert.equal(
+    patientName(["name is Rahul", "973434834", "change name to Rahul Sharma"]),
+    "Rahul Sharma",
+  );
+  assert.equal(
+    patientName(["Register patient Ira Lin, phone 0000000123"]),
+    "Ira Lin",
+  );
+  assert.equal(
+    patientName(["change the name to Priya K. Nair"]),
+    "Priya K. Nair",
+  );
+  assert.equal(patientName(["register a new patient"]), undefined);
+  assert.equal(patientName(["Book Akif with Anjali Shah tomorrow"]), undefined);
+
+  process.env.NVIDIA_API_KEY = "fixture-n";
+  process.env.CRM_LOCAL_ONLY = "false";
+  const { agent } = await import("./agent.mjs");
+  const form = (name, phone = "973434834") => ({
+    page: "Patients",
+    text: "New patient",
+    controls: [
+      { id: 1, kind: "text", label: "Full name", required: true, value: name },
+      {
+        id: 2,
+        kind: "text",
+        label: "Phone number",
+        required: true,
+        value: phone,
+      },
+      {
+        id: 3,
+        kind: "date",
+        label: "Date of birth",
+        required: true,
+        value: "",
+      },
+      { id: 4, kind: "button", label: "Review details" },
+    ],
+  });
+  let action;
+  const prompts = [];
+  t.mock.method(globalThis, "fetch", async (url, opts) => {
+    prompts.push(JSON.parse(opts.body).messages.at(-1).content);
+    return Response.json({
+      choices: [
+        { finish_reason: "stop", message: { content: JSON.stringify(action) } },
+      ],
+    });
+  });
+  const run = (body) =>
+    agent(
+      { model: lightning, history: [], steps: ["Typed Phone number"], ...body },
+      { id: 5, role: "Receptionist" },
+      new AbortController().signal,
+    );
+  // The reported bug: a correction answered with another DOB question.
+  action = { action: "type", target: 3, value: "1990-01-01" };
+  const correction = {
+    screen: form("John Doe"),
+    message: "change name to rahul sharma",
+    taskMessages: [
+      "name is rahul sharma",
+      "973434834",
+      "change name to rahul sharma",
+    ],
+  };
+  assert.deepEqual(await run(correction), {
+    action: "type",
+    target: 1,
+    value: "rahul sharma",
+  });
+  assert.equal(prompts.length, 0, "a plain correction needs no model call");
+  // An earlier name that disagrees with the form is flagged to the model.
+  action = { action: "type", target: 1, value: "anything" };
+  assert.deepEqual(
+    await run({
+      screen: form("John Doe"),
+      message: "973434834",
+      taskMessages: ["name is rahul sharma", "973434834"],
+    }),
+    { action: "type", target: 1, value: "rahul sharma" },
+  );
+  assert.match(prompts.at(-1), /The form shows Full name "John Doe"/);
+  // The model may never type a name the user did not give.
+  action = { action: "type", target: 1, value: "John Doe" };
+  assert.deepEqual(
+    await run({ screen: form(""), message: "Register a new patient" }),
+    { action: "ask", message: "What is the patient's full name?" },
+  );
+  // A new registration over someone else's draft is not silently overwritten.
+  action = { action: "ask", message: "Overwrite the open draft?" };
+  assert.equal(
+    (
+      await run({
+        screen: form("John Doe"),
+        message: "Register patient Ira Lin",
+      })
+    ).action,
+    "ask",
+  );
+});

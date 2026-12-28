@@ -1,0 +1,19 @@
+{
+  "name": "claude-cli-connector",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server.mjs",
+    "login": "claude auth login",
+    "status": "claude auth status",
+    "setup": "node --env-file-if-exists=.env keys.mjs setup",
+    "key": "node --env-file-if-exists=.env keys.mjs",
+    "test": "node --test *.test.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.358",
+    "fastify": "5.12.10",
+    "zod": "4.6.7"
+  }
+}

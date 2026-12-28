@@ -1,5 +1,6 @@
 // Accepts common misspellings such as "tommarow", "tomorow" or "tmrw".
 import { tomorrowWord, parseTime, parseDay } from "./engine";
+import { phoneKey } from "./patient-details.mjs";
 export { tomorrowWord };
 export function shift(day: string, n: number) {
   return new Date(Date.parse(day) + n * 86400000).toISOString().slice(0, 10);
@@ -92,7 +93,7 @@ export function parse(
   const matches = patients.filter(
     (p: any) =>
       lower.includes(p.name.toLowerCase()) ||
-      p.phone === phone ||
+      (phone && phoneKey(p.phone) === phoneKey(phone)) ||
       p.name.toLowerCase() === extra.name?.toLowerCase(),
   );
   const appointment = {

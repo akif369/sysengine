@@ -20,7 +20,7 @@ import {
   Play,
   Square,
 } from "lucide-react";
-import type { AgentPlan } from "./engine";
+import type { AgentPlan, StepStatus } from "./engine";
 import type { Decision } from "./assistant";
 import type { Choice } from "./interaction";
 import type { Registration } from "./registration";
@@ -39,6 +39,8 @@ export type Turn = Partial<
   destination?: Decision["view"];
   progress?: string;
   activity?: string[];
+  /** Cleo's plan for a screen task, ticked off as it acts. */
+  plan?: { label: string; status: StepStatus }[];
   /** Cleo finished the draft and the server review; only the user's confirmation remains. */
   confirm?: boolean;
 };
@@ -372,6 +374,7 @@ export function Conversation({
             details,
             progress,
             activity,
+            plan,
             schedule,
             suggestions,
             options,
@@ -396,6 +399,38 @@ export function Conversation({
                 <small role="status" className="fallback">
                   {providerError}
                 </small>
+              )}
+              {!!plan?.length && (
+                <section
+                  className="agent-plan inline"
+                  aria-label="Cleo plan"
+                  aria-live="polite"
+                >
+                  <div className="choice-heading">
+                    <Sparkles />
+                    Plan
+                    <small>
+                      {plan.filter((s) => s.status === "done").length} of{" "}
+                      {plan.length}
+                    </small>
+                  </div>
+                  <ol>
+                    {plan.map((step, index) => {
+                      // A finished turn never keeps a spinner.
+                      const status =
+                        !pending && step.status === "running"
+                          ? "skipped"
+                          : step.status;
+                      const Icon = stepIcons[status];
+                      return (
+                        <li key={index} className={status}>
+                          <Icon aria-hidden="true" />
+                          <span>{step.label}</span>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                </section>
               )}
               {!!activity?.length && (
                 <details className="agent-actions" open={pending}>
@@ -580,7 +615,7 @@ export function DraftChoice({
   );
 }
 
-type Approval = { word: string; title: string; detail: string };
+type Approval = { word?: string; title: string; detail: string };
 export function ApprovalBox({
   approval,
   phrase,
@@ -599,19 +634,23 @@ export function ApprovalBox({
         {approval.title}
       </h3>
       <p id="approval-detail">{approval.detail}</p>
-      <label htmlFor="approval-phrase">
-        Type <code>{approval.word}</code> to continue
-      </label>
-      <input
-        id="approval-phrase"
-        aria-describedby="approval-detail"
-        autoComplete="off"
-        spellCheck={false}
-        maxLength={20}
-        required
-        value={phrase}
-        onChange={(e) => onChange(e.target.value)}
-      />
+      {approval.word && (
+        <>
+          <label htmlFor="approval-phrase">
+            Type <code>{approval.word}</code> to continue
+          </label>
+          <input
+            id="approval-phrase"
+            aria-describedby="approval-detail"
+            autoComplete="off"
+            spellCheck={false}
+            maxLength={20}
+            required
+            value={phrase}
+            onChange={(e) => onChange(e.target.value)}
+          />
+        </>
+      )}
       <small>Only you can approve this request. Expires in 5 minutes.</small>
     </div>
   );

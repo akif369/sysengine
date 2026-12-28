@@ -65,7 +65,7 @@ export async function analyzeImage(body, user, signal) {
       superVL,
       instructions,
       [{ role: "user", content }],
-      false,
+      undefined,
       signal,
     );
   } catch (e) {

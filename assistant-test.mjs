@@ -41,7 +41,10 @@ try {
     dob: "1990-01-01",
   };
   const review = await post("review", { action: "Patient", data: patient });
-  const { id } = await post("confirm", { key: review.key, phrase: "confirm" });
+  assert.equal(review.approval.word, undefined);
+  await post("confirm", { key: review.key }, 400);
+  await post("confirm", { key: review.key, confirmed: "true" }, 400);
+  const { id } = await post("confirm", { key: review.key, confirmed: true });
   const remove = {
     action: "DeletePatient",
     data: { id, version: 1 },
@@ -74,6 +77,7 @@ try {
   await post("review", { ...remove, data: linked }, 409);
   const pending = await post("review", remove);
   assert.equal(pending.approval.word, "DELETE");
+  await post("confirm", { key: pending.key, confirmed: true }, 400);
   await post("confirm", { key: pending.key, phrase: "DELETE" }, 410, desk);
   for (const phrase of [undefined, "CONFIRM", "delete all", true])
     await post("confirm", { key: pending.key, phrase, assisted: false }, 400);
@@ -166,27 +170,30 @@ try {
   assert.equal(await page.getByText("Private", { exact: true }).count(), 2);
   await ask("Show her phone");
   const input = page.locator("#approval-phrase");
-  await input.waitFor();
+  await page.locator(".review-focus").waitFor();
+  assert.equal(await input.count(), 0);
   assert.ok(
     !(await last()).includes(
       initial.patients.find((p) => p.name === "Priya Sharma").phone,
     ),
   );
-  await input.fill("delete");
-  assert.equal(await page.locator("#field-review").isDisabled(), true);
-  await input.fill("confirm");
   await click("Open record");
   await page.locator(".record .facts").waitFor();
   const replacement = "000" + phone.slice(-7);
   await ask("Update patient #" + id + " phone to " + replacement);
-  await input.fill("confirm");
   await click("Open record");
   await page.locator("#field-review:enabled").waitFor();
   assert.equal(await page.inputValue("#field-phone"), replacement);
   await click("Review details");
-  await input.fill("confirm");
-  await click("Confirm and save");
+  await page.locator(".review-focus").waitFor();
+  await page.fill("textarea", "confirm");
+  await page.locator("textarea").press("Enter");
   await page.locator(".dialog").waitFor({ state: "hidden" });
+  assert.ok(
+    await page
+      .locator("textarea")
+      .evaluate((el) => document.activeElement === el),
+  );
   assert.equal(
     (await post("data")).patients.find((p) => p.id === id).phone,
     replacement,
@@ -198,7 +205,6 @@ try {
   await page.locator("#field-review:enabled").waitFor();
   assert.equal(await page.inputValue("#field-slot"), "16:00");
   await click("Review details");
-  await input.fill("confirm");
   await click("Confirm and save");
   await page.locator(".dialog").waitFor({ state: "hidden" });
   assert.equal(
@@ -209,8 +215,7 @@ try {
   await page.locator("#field-review:enabled").waitFor();
   assert.equal(await page.inputValue("#field-status"), "Cancelled");
   await click("Review details");
-  assert.equal(await page.locator("#field-review").isDisabled(), true);
-  await input.fill("confirm");
+  assert.equal(await input.count(), 0);
   await click("Confirm and save");
   await page.locator(".dialog").waitFor({ state: "hidden" });
   assert.equal(
@@ -218,7 +223,6 @@ try {
     "Cancelled",
   );
   await ask("Open recent activity");
-  await input.fill("CONFIRM");
   await click("Open recent activity");
   await page.getByPlaceholder("Filter activity…").waitFor();
   await ask("Delete all patients");
@@ -226,6 +230,10 @@ try {
   assert.equal(await page.locator(".dialog").count(), 0);
   await ask("Delete patient #" + id);
   await input.waitFor();
+  await page.fill("textarea", "confirm");
+  await page.locator("textarea").press("Enter");
+  assert.equal(await input.inputValue(), "");
+  assert.equal(await page.locator("#field-review").isDisabled(), true);
   await page.locator(".cursor").getByText("Your turn").waitFor();
   await page.screenshot({ path: "assistant-review.png" });
   await input.press("Escape");

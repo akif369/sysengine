@@ -32,11 +32,11 @@
 }
 .t5,
 .late {
-  color: #b4233e;
+  color: var(--danger);
 }
 .t5 {
-  background: #fff1f2;
-  border-color: #f8bcc5;
+  background: var(--danger-wash);
+  border-color: var(--danger-line);
 }
 .record {
   display: grid;
@@ -105,8 +105,16 @@ nav {
 }
 button:focus-visible,
 summary:focus-visible {
-  outline: 2px solid var(--blue);
+  outline: 2px solid var(--blue-text);
   outline-offset: -2px;
+}
+.primary:focus-visible,
+.cleo-launch:focus-visible,
+.ai-icon.active:focus-visible,
+.month-grid [aria-pressed="true"]:focus-visible,
+.pagination [aria-current="page"]:focus-visible {
+  outline-color: white;
+  outline-offset: -4px;
 }
 @media (max-width: 640px) {
   .entry,
@@ -148,7 +156,7 @@ summary:focus-visible {
   pointer-events: none;
 }
 .cleo-focus {
-  border: 2px solid var(--blue);
+  border: 2px solid var(--blue-text);
   border-radius: 11px;
   box-shadow:
     0 0 0 4px #4177ee22,
@@ -159,6 +167,38 @@ summary:focus-visible {
   box-shadow:
     0 0 0 4px #4177ee44,
     0 0 0 200vmax #03040985;
+}
+.cleo-focus.thinking {
+  border-color: #8fb0fb;
+  animation: cleo-breathe 1.6s ease-in-out infinite;
+}
+@keyframes cleo-breathe {
+  50% {
+    box-shadow:
+      0 0 0 7px #4177ee18,
+      0 0 30px #3264ec36;
+  }
+}
+.cleo-hand.thinking svg {
+  animation: cleo-hover 1.6s ease-in-out infinite;
+}
+@keyframes cleo-hover {
+  50% {
+    translate: 0 -3px;
+  }
+}
+.cleo-hand.thinking:after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: -6px;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  border-top-color: #6f97f7;
+  border-right-color: #6f97f744;
+  animation: cleospin 0.9s linear infinite;
 }
 .cleo-hand {
   top: 0;
@@ -200,6 +240,8 @@ summary:focus-visible {
 }
 .cleo-hand b {
   position: absolute;
+  white-space: nowrap;
+  transition: background 0.2s;
   left: 27px;
   top: 24px;
   border: 1px solid #c3d5ff66;
@@ -220,8 +262,8 @@ summary:focus-visible {
   max-height: calc(100dvh - 24px);
   overflow: auto;
   pointer-events: auto;
-  background: white;
-  border: 1px solid #a5bfff;
+  background: var(--paper);
+  border: 1px solid var(--blue-line);
   border-radius: 15px;
   padding: 12px 16px 16px;
   box-shadow: 0 18px 60px #0a286b29;
@@ -270,7 +312,10 @@ summary:focus-visible {
   .cleo-focus,
   .cleo-tip,
   .cleo-hand.press svg,
-  .cleo-hand.press:before {
+  .cleo-hand.press:before,
+  .cleo-focus.thinking,
+  .cleo-hand.thinking svg,
+  .cleo-hand.thinking:after {
     transition: none;
     animation: none;
   }
@@ -287,7 +332,7 @@ summary:focus-visible {
   cursor: pointer;
 }
 .composer .model option {
-  background: white;
+  background: var(--paper);
   color: var(--ink);
 }
 .composer .provider-info {
@@ -363,12 +408,12 @@ summary:focus-visible {
   color: var(--muted);
 }
 .fallback {
-  color: #8b5200;
+  color: var(--warning);
 }
 .tool-note svg {
   width: 14px;
   height: 14px;
-  color: #097456;
+  color: var(--success);
 }
 .agent-wait,
 .pulses,
@@ -396,7 +441,7 @@ summary:focus-visible {
 .pulses i {
   width: 5px;
   height: 5px;
-  background: var(--blue);
+  background: var(--blue-text);
   border-radius: 50%;
   animation: cleotick 1.15s ease-in-out infinite;
 }
@@ -433,7 +478,7 @@ summary:focus-visible {
 }
 .choice-box {
   --accent: var(--blue-text);
-  background: white;
+  background: var(--paper);
   border: 1px solid var(--line);
   border-radius: 12px;
   margin: 14px 0 8px;
@@ -521,7 +566,7 @@ summary:focus-visible {
 }
 .intake-field:has(small) svg,
 .intake-field small {
-  color: #097456;
+  color: var(--success);
 }
 .option-actions {
   margin-top: 10px;
@@ -543,7 +588,7 @@ summary:focus-visible {
 .result-switch {
   border-radius: 9px;
   padding: 3px;
-  background: #f2f5fa;
+  background: var(--subtle);
   gap: 3px;
   margin-bottom: 10px;
 }
@@ -585,7 +630,7 @@ summary:focus-visible {
   padding-inline: 3px;
 }
 .doctor-result b {
-  color: #097456;
+  color: var(--success);
 }
 .result-pages {
   justify-content: space-between;
@@ -643,9 +688,115 @@ summary:focus-visible {
 .dialog .row {
   flex-wrap: wrap;
 }
+/* Keep the composer outside the review backdrop and its hit area. */
+.shade.review-focus {
+  position: fixed;
+  right: var(--chat-width, 0px);
+  z-index: 12;
+  background: transparent;
+  backdrop-filter: none;
+  overscroll-behavior: contain;
+}
+@media (max-width: 1050px) {
+  /* Keep the same textarea mounted while the form and chat share a phone. */
+  .withAI:has(.dialog) {
+    --composer-height: calc(80px + env(safe-area-inset-bottom));
+  }
+  .withAI .shade {
+    bottom: var(--composer-height);
+    height: auto;
+  }
+  .withAI:has(.dialog) > aside {
+    inset: auto 0 0;
+    width: 100%;
+    height: var(--composer-height);
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--line);
+    box-shadow: none;
+  }
+  .withAI:has(.dialog) > aside > :not(.composer, .stop-agent),
+  .withAI:has(.dialog) .composer > :not(textarea, .row),
+  .withAI:has(.dialog) .composer .row small,
+  .withAI .dialog .agent-toggle {
+    display: none;
+  }
+  .withAI:has(.dialog) .composer {
+    display: flex;
+    align-items: center;
+    flex: 1;
+    min-width: 0;
+    padding: 6px 8px;
+    margin: 0;
+  }
+  .withAI:has(.dialog) .composer textarea {
+    height: 42px;
+    min-width: 0;
+    line-height: 20px;
+  }
+  .withAI:has(.dialog) .stop-agent {
+    font-size: 12px;
+    padding: 6px;
+  }
+}
+.shade.review-focus:has([data-reminder]) {
+  background: rgb(28 32 40 / 46%);
+  backdrop-filter: grayscale(1) blur(4px);
+}
+.review-focus .dialog {
+  --cue: var(--blue-text);
+  outline: none;
+  box-shadow:
+    0 24px 72px #11182738,
+    0 4px 12px #11182714;
+}
+.review-focus .dialog:has(.destructive) {
+  --cue: var(--danger);
+}
+.review-focus
+  .dialog[data-reminder]:has(#field-review:disabled)
+  #approval-phrase,
+.review-focus .dialog[data-reminder] #field-review:enabled {
+  outline: 3px solid color-mix(in srgb, var(--cue) 65%, transparent);
+  outline-offset: 3px;
+}
+.shell:has(.review-focus [data-reminder]) .agent-dock {
+  background: var(--subtle);
+  filter: grayscale(1);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .shade.review-focus {
+    transition:
+      background-color 320ms ease,
+      backdrop-filter 320ms ease;
+  }
+  .review-focus .dialog {
+    animation: review-enter 320ms cubic-bezier(0.2, 0, 0, 1);
+  }
+  .review-focus
+    .dialog[data-reminder]:has(#field-review:disabled)
+    #approval-phrase,
+  .review-focus .dialog[data-reminder] #field-review:enabled {
+    animation: review-remind 850ms ease-in-out 2;
+  }
+}
+@keyframes review-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+}
+@keyframes review-remind {
+  50% {
+    outline-offset: 8px;
+    outline-color: color-mix(in srgb, var(--cue) 15%, transparent);
+  }
+}
 .approval {
   --accent: var(--blue-text);
-  border: 1px solid #a5bfff;
+  border: 1px solid var(--blue-line);
   background: var(--wash);
   padding: 14px;
   border-radius: 10px;
@@ -653,9 +804,9 @@ summary:focus-visible {
   font-size: 13px;
 }
 .approval.destructive {
-  --accent: #b4233e;
-  border-color: #fac1c9;
-  background: #fff1f2;
+  --accent: var(--danger);
+  border-color: var(--danger-line);
+  background: var(--danger-wash);
 }
 .approval h3,
 .approval code {
@@ -697,7 +848,7 @@ summary:focus-visible {
   border: 1px solid var(--line);
   border-radius: 15px;
   padding: 22px;
-  background: white;
+  background: var(--paper);
   color: var(--ink);
   box-shadow: 0 28px 90px #0008;
   --accent: var(--blue-text);
@@ -760,7 +911,7 @@ summary:focus-visible {
 .agent-plan {
   margin: 0 14px 10px;
   padding: 12px;
-  background: white;
+  background: var(--paper);
   border: 1px solid var(--line);
   border-radius: 12px;
   font-size: 13px;
@@ -768,6 +919,24 @@ summary:focus-visible {
 }
 .agent-plan.waiting {
   border-color: var(--blue);
+}
+.agent-plan.inline {
+  margin: 8px 0 10px;
+}
+.agent-plan.inline .choice-heading {
+  margin-bottom: 8px;
+}
+.agent-plan li {
+  transition: color 0.25s;
+}
+.agent-plan li.running span {
+  font-weight: 600;
+}
+.agent-plan li.done span {
+  color: var(--muted);
+}
+.agent-plan li svg {
+  transition: color 0.25s;
 }
 .agent-plan ol {
   list-style: none;
@@ -791,17 +960,17 @@ summary:focus-visible {
   color: var(--muted);
 }
 .agent-plan li.running svg {
-  color: var(--blue);
+  color: var(--blue-text);
   animation: cleospin 0.9s linear infinite;
 }
 .agent-plan li.done svg {
-  color: #1d8a4e;
+  color: var(--success);
 }
 .agent-plan li.waiting svg {
-  color: var(--blue);
+  color: var(--blue-text);
 }
 .agent-plan li.failed svg {
-  color: #c2362f;
+  color: var(--danger);
 }
 .agent-plan li.skipped,
 .agent-plan li.pending {
@@ -856,7 +1025,7 @@ summary:focus-visible {
   display: flex;
   align-items: center;
   gap: 8px;
-  background: white;
+  background: var(--paper);
   border: 1px solid var(--line);
   box-shadow: 0 6px 24px #18244430;
   border-radius: 14px;
@@ -888,7 +1057,7 @@ summary:focus-visible {
   border-radius: 5px;
 }
 .cleo-tip progress::-webkit-progress-value {
-  background: var(--blue);
+  background: var(--blue-text);
   border-radius: 5px;
 }
 .cleo-tip select {
@@ -901,9 +1070,9 @@ summary:focus-visible {
   cursor: pointer;
 }
 .tour-start {
-  background: #f3f7ff;
+  background: var(--wash);
   color: var(--blue-text);
-  border-color: #dce6ff;
+  border-color: var(--line);
 }
 .image-tools input[hidden] {
   display: none;
@@ -922,8 +1091,8 @@ summary:focus-visible {
   font-size: 12px;
   gap: 6px;
   padding: 7px 4px;
-  background: white;
-  border: 1px solid #dce6ff;
+  background: var(--paper);
+  border: 1px solid var(--line);
 }
 .composer .image-tools button:hover {
   background: var(--wash);
@@ -949,6 +1118,8 @@ summary:focus-visible {
   line-height: 1.4;
 }
 .image-preview dialog {
+  background: var(--paper);
+  color: var(--ink);
   max-width: 95vw;
   max-height: 95dvh;
   border: none;
@@ -969,7 +1140,7 @@ summary:focus-visible {
   display: block;
 }
 .composer [role="alert"] {
-  color: #a52525;
+  color: var(--danger);
   margin-bottom: 6px;
 }
 .image-request textarea {
@@ -982,7 +1153,7 @@ summary:focus-visible {
   padding: 8px;
   min-height: 96px;
   margin: 8px 0;
-  background: white;
+  background: var(--paper);
 }
 .image-request .primary {
   margin-left: auto;
